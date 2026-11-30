@@ -5,8 +5,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import boto3
-
 from expense_ai.config import Settings, get_settings
 from expense_ai.models import CategorizedTransaction
 from expense_ai.storage.base import StorageBackend
@@ -32,6 +30,8 @@ class S3Storage(StorageBackend):
         self.client = s3_client or self._create_client()
 
     def _create_client(self) -> Any:
+        import boto3
+
         kwargs: dict[str, Any] = {
             "service_name": "s3",
             "region_name": self.settings.aws_region,

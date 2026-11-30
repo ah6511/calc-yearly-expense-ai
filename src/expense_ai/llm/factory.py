@@ -3,7 +3,6 @@
 from typing import Any, TypeVar
 
 import anthropic
-import boto3
 import instructor
 from google import genai
 from google.genai import types as genai_types
@@ -44,6 +43,8 @@ class InstructorLLMClient(LLMClient):
                 )
                 return instructor.from_anthropic(anthropic.Anthropic(api_key=api_key))
             case "bedrock":
+                import boto3
+
                 client_kwargs: dict[str, Any] = {
                     "service_name": "bedrock-runtime",
                     "region_name": self.settings.aws_region,
