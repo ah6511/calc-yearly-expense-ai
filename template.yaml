@@ -1,0 +1,446 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Expense AI Lambda pipeline — extracts and classifies bank statement PDFs
+  from S3 using structured LLM outputs and TypeSafe AI
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  CodeS3Bucket:
+    Type: String
+    MinLength: 3
+    Description: S3 bucket containing the Lambda deployment package (function.zip).
+
+  CodeS3Key:
+    Type: String
+    Default: releases/function.zip
+    MinLength: 1
+    Description: S3 object key for the Lambda deployment package.
+
+  LayerArn:
+    Type: String
+    Default: ''
+    Description: Optional Lambda Layer ARN containing production dependencies.
+
+  ExistingBucketName:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional existing S3 bucket name for pdfs/, transactions/, and year_total/.
+      Leave blank to create a new encrypted S3 bucket.
+
+  ApiKeysSecretId:
+    Type: String
+    MinLength: 1
+    Description: >-
+      Secrets Manager secret name or ARN holding JSON keys OPENAI_API_KEY,
+      ANTHROPIC_API_KEY, GEMINI_API_KEY, and TYPESAFE_API_KEY.
+
+  LambdaArchitecture:
+    Type: String
+    Default: arm64
+    AllowedValues:
+      - arm64
+      - x86_64
+    Description: Lambda CPU architecture (must match packaged native wheels).
+
+  LambdaMemorySize:
+    Type: Number
+    Default: 1024
+    MinValue: 256
+    MaxValue: 10240
+    Description: Lambda memory allocation in MB.
+
+  LambdaTimeout:
+    Type: Number
+    Default: 300
+    MinValue: 30
+    MaxValue: 900
+    Description: Lambda execution timeout in seconds (up to 900s for full-year batches).
+
+  LlmProvider:
+    Type: String
+    Default: gemini
+    AllowedValues:
+      - openai
+      - claude
+      - bedrock
+      - gemini
+    Description: Active LLM provider for statement transaction extraction.
+
+  MaxRetries:
+    Type: Number
+    Default: 3
+    MinValue: 0
+    MaxValue: 10
+    Description: Maximum structured-output validation retries per statement.
+
+  MaxTokens:
+    Type: Number
+    Default: 4096
+    MinValue: 256
+    MaxValue: 65536
+    Description: Maximum output tokens per LLM completion.
+
+  OpenAiModelId:
+    Type: String
+    Default: gpt-4o-mini
+    Description: OpenAI model ID when LLM_PROVIDER=openai.
+
+  OpenAiReasoningEffort:
+    Type: String
+    Default: ''
+    AllowedValues:
+      - ''
+      - none
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+    Description: Optional OpenAI reasoning effort for reasoning models.
+
+  ClaudeModelId:
+    Type: String
+    Default: claude-sonnet-4-6
+    Description: Anthropic model ID when LLM_PROVIDER=claude.
+
+  ClaudeThinkingEffort:
+    Type: String
+    Default: ''
+    AllowedValues:
+      - ''
+      - low
+      - medium
+      - high
+      - max
+    Description: Optional adaptive thinking effort for Claude 4.6+ models.
+
+  GeminiModelId:
+    Type: String
+    Default: gemini-4-neon
+    Description: Google Gemini model ID when LLM_PROVIDER=gemini.
+
+  GeminiThinkingLevel:
+    Type: String
+    Default: ''
+    AllowedValues:
+      - ''
+      - MINIMAL
+      - LOW
+      - MEDIUM
+      - HIGH
+      - XHIGH
+    Description: Optional Gemini thinking level.
+
+  BedrockModelId:
+    Type: String
+    Default: us.anthropic.claude-sonnet-4-5-20250929-v1:0
+    Description: Amazon Bedrock model or inference profile ID when LLM_PROVIDER=bedrock.
+
+  BedrockEmbeddingModelId:
+    Type: String
+    Default: amazon.titan-embed-text-v2:0
+    Description: Amazon Bedrock embedding model ID.
+
+  TypeSafeDefaultModel:
+    Type: String
+    Default: jev-latest
+    Description: TypeSafe AI System One model name.
+
+  TypeSafeMaxConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 50
+    Description: Maximum concurrent TypeSafe classification requests per statement.
+
+  SingleFileMode:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Process only SINGLE_FILE_MODE_PDF_NAME when true.
+
+  SingleFileModePdfName:
+    Type: String
+    Default: 20251125-statements-8506-.pdf
+    Description: Target PDF key/filename when SINGLE_FILE_MODE=true.
+
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+    Description: Application log verbosity.
+
+Conditions:
+  CreateDataBucket: !Equals [!Ref ExistingBucketName, '']
+  HasLayer: !Not [!Equals [!Ref LayerArn, '']]
+  UseBedrock: !Equals [!Ref LlmProvider, 'bedrock']
+
+Resources:
+  ExpenseDataBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateDataBucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: stores pdfs/ input statements and transactions/, year_total/ outputs when no ExistingBucketName supplied
+        must:
+          - block all public access & enforce AES256 + versioning
+          - Retain on stack delete/replace to protect financial statements
+        mutable: change-with-constraints
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+
+  ExpenseDataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: CreateDataBucket
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: enforce TLS-only access to statement PDFs and extracted expense outputs
+        must:
+          - deny non-HTTPS requests via aws:SecureTransport
+        mutable: change-with-constraints
+    Properties:
+      Bucket: !Ref ExpenseDataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ExpenseDataBucket.Arn
+              - !Sub '${ExpenseDataBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  ExpenseAiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: pre-create Lambda log group with bounded 30d retention instead of indefinite auto-created logs
+        must:
+          - LogGroupName must match /aws/lambda/<FunctionName>
+        mutable: free-to-tune
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-expense-ai'
+      RetentionInDays: 30
+
+  ExpenseAiDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: capture failed async Lambda invocations for inspection/replay
+        must:
+          - keep SSE-SQS enabled
+        mutable: free-to-tune
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+
+  ExpenseAiDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: deny non-TLS requests to DLQ
+        must:
+          - keep aws:SecureTransport deny on DLQ
+        mutable: change-with-constraints
+    Properties:
+      Queues:
+        - !Ref ExpenseAiDeadLetterQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:*
+            Resource: !GetAtt ExpenseAiDeadLetterQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  ExpenseAiExecutionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: least-privilege Lambda execution role scoped to target S3 bucket, log group, and DLQ
+        must:
+          - scope sts:AssumeRole with aws:SourceAccount
+          - preserve s3:ListBucket + GetObject/PutObject on BUCKET_NAME
+        mutable: change-with-constraints
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: !Sub '${AWS::StackName}-logs-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt ExpenseAiLogGroup.Arn
+        - PolicyName: !Sub '${AWS::StackName}-s3-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${TargetBucket}'
+                  - TargetBucket: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:s3:::${TargetBucket}/*'
+                  - TargetBucket: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
+        - PolicyName: !Sub '${AWS::StackName}-dlq-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt ExpenseAiDeadLetterQueue.Arn
+
+  BedrockInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: UseBedrock
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: grant Bedrock model invocation only when LlmProvider=bedrock
+        must:
+          - keep scoped to foundation-model & inference-profile ARNs
+        mutable: change-with-constraints
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-bedrock-invoke'
+      Roles:
+        - !Ref ExpenseAiExecutionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+              - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+
+  ExpenseAiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ExpenseAiLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: runs ExpensePipeline via handlers.lambda_handler.lambda_handler with S3 storage and Secrets Manager API keys
+        must:
+          - omit Lambda-reserved AWS_* keys from Environment.Variables
+          - resolve API keys via Secrets Manager dynamic references
+          - keep DeadLetterConfig & DependsOn ExpenseAiLogGroup
+        mutable: free-to-tune
+        mutability:
+          FunctionName: must-never-change
+          Handler: must-never-change
+          Runtime: change-with-constraints
+          Architectures: change-with-constraints
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-expense-ai'
+      Description: Extracts, classifies, and sums bank statement expenses from S3.
+      Runtime: python3.13
+      Architectures:
+        - !Ref LambdaArchitecture
+      Handler: handlers.lambda_handler.lambda_handler
+      Role: !GetAtt ExpenseAiExecutionRole.Arn
+      MemorySize: !Ref LambdaMemorySize
+      Timeout: !Ref LambdaTimeout
+      DeadLetterConfig:
+        TargetArn: !GetAtt ExpenseAiDeadLetterQueue.Arn
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Layers: !If
+        - HasLayer
+        - - !Ref LayerArn
+        - !Ref AWS::NoValue
+      Environment:
+        Variables:
+          STORAGE_BACKEND: s3
+          LOCAL_MODE: 'false'
+          BUCKET_NAME: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
+          LLM_PROVIDER: !Ref LlmProvider
+          MAX_RETRIES: !Sub '${MaxRetries}'
+          MAX_TOKENS: !Sub '${MaxTokens}'
+          OPENAI_MODEL_ID: !Ref OpenAiModelId
+          OPENAI_REASONING_EFFORT: !Ref OpenAiReasoningEffort
+          CLAUDE_MODEL_ID: !Ref ClaudeModelId
+          CLAUDE_THINKING_EFFORT: !Ref ClaudeThinkingEffort
+          GEMINI_MODEL_ID: !Ref GeminiModelId
+          GEMINI_THINKING_LEVEL: !Ref GeminiThinkingLevel
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_EMBEDDING_MODEL_ID: !Ref BedrockEmbeddingModelId
+          TYPESAFE_DEFAULT_MODEL: !Ref TypeSafeDefaultModel
+          TYPESAFE_MAX_CONCURRENCY: !Sub '${TypeSafeMaxConcurrency}'
+          SINGLE_FILE_MODE: !Ref SingleFileMode
+          SINGLE_FILE_MODE_PDF_NAME: !Ref SingleFileModePdfName
+          LOG_LEVEL: !Ref LogLevel
+          OPENAI_API_KEY: !Sub '{{resolve:secretsmanager:${ApiKeysSecretId}:SecretString:OPENAI_API_KEY}}'
+          ANTHROPIC_API_KEY: !Sub '{{resolve:secretsmanager:${ApiKeysSecretId}:SecretString:ANTHROPIC_API_KEY}}'
+          GEMINI_API_KEY: !Sub '{{resolve:secretsmanager:${ApiKeysSecretId}:SecretString:GEMINI_API_KEY}}'
+          TYPESAFE_API_KEY: !Sub '{{resolve:secretsmanager:${ApiKeysSecretId}:SecretString:TYPESAFE_API_KEY}}'
+
+Outputs:
+  FunctionName:
+    Description: Deployed Expense AI Lambda function name.
+    Value: !Ref ExpenseAiFunction
+
+  FunctionArn:
+    Description: Deployed Expense AI Lambda function ARN.
+    Value: !GetAtt ExpenseAiFunction.Arn
+
+  DataBucketName:
+    Description: S3 bucket used for statement PDFs and JSON/CSV outputs.
+    Value: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
+
+  ExecutionRoleArn:
+    Description: IAM execution role ARN attached to the Lambda function.
+    Value: !GetAtt ExpenseAiExecutionRole.Arn
+
+  DeadLetterQueueArn:
+    Description: SQS Dead Letter Queue ARN for failed asynchronous invocations.
+    Value: !GetAtt ExpenseAiDeadLetterQueue.Arn
