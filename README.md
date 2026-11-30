@@ -8,6 +8,7 @@ AI-powered pipeline that extracts withdrawal transactions from bank statement PD
 calc-yearly-expense-ai/
 ├── pyproject.toml                  # Dependencies & tool configuration (uv, ruff, mypy, pytest)
 ├── .env.example                    # Example environment variable configuration
+├── template.yaml                   # AWS CloudFormation template for Lambda, S3, IAM, DLQ, and Logs
 ├── src/expense_ai/
 │   ├── config.py                   # Centralized Pydantic Settings (loads .env)
 │   ├── logging_config.py           # Structured logging configuration
@@ -67,13 +68,98 @@ Override provider or storage backend from the CLI:
 uv run expense-ai --provider claude --storage local --log-level INFO
 ```
 
-### AWS Lambda
+### AWS Lambda (CloudFormation)
 
-Configure the Lambda handler to:
+The Lambda handler entrypoint is `handlers.lambda_handler.lambda_handler`, and [template.yaml](template.yaml) provisions the Lambda function, execution role, CloudWatch log group, SQS dead-letter queue, and (optionally) an encrypted S3 data bucket.
 
-```text
-handlers.lambda_handler.lambda_handler
+`boto3` is listed under `[dependency-groups].dev` for local runs and is omitted from `--no-dev` builds because the AWS Lambda Python runtime already includes `boto3`.
+
+#### 1. Package `function.zip` with `uv`
+
+Build a Linux `arm64` deployment package for Python 3.13 (use `--python-platform x86_64-manylinux_2_28` and `LambdaArchitecture=x86_64` if targeting x86_64):
+
+```bash
+rm -rf build/lambda function.zip
+mkdir -p build/lambda
+
+uv export --no-dev --no-emit-project --no-hashes -o build/requirements.txt
+uv pip install \
+  --target build/lambda \
+  --python-platform aarch64-manylinux_2_28 \
+  --python-version 3.13 \
+  --only-binary :all: \
+  -r build/requirements.txt
+
+cp -r src/expense_ai build/lambda/
+cp -r handlers build/lambda/
+find build/lambda -name '__pycache__' -type d -exec rm -rf {} +
+(cd build/lambda && zip -qr ../../function.zip .)
 ```
+
+#### 2. Upload `function.zip` to S3
+
+```bash
+aws s3 cp function.zip s3://<YOUR_CODE_BUCKET>/releases/function.zip
+```
+
+#### 3. Store API keys in AWS Secrets Manager
+
+Create a JSON secret containing all four keys (use `""` for providers you are not using):
+
+```bash
+aws secretsmanager create-secret \
+  --name expense-ai/api-keys \
+  --secret-string '{
+    "OPENAI_API_KEY": "",
+    "ANTHROPIC_API_KEY": "",
+    "GEMINI_API_KEY": "<your-gemini-key>",
+    "TYPESAFE_API_KEY": "<your-typesafe-key>"
+  }'
+```
+
+#### 4. Deploy with CloudFormation
+
+```bash
+aws cloudformation deploy \
+  --stack-name expense-ai \
+  --template-file template.yaml \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    CodeS3Bucket=<YOUR_CODE_BUCKET> \
+    CodeS3Key=releases/function.zip \
+    ApiKeysSecretId=expense-ai/api-keys \
+    LlmProvider=gemini \
+    GeminiModelId=gemini-4-neon \
+    GeminiThinkingLevel=MEDIUM
+```
+
+Useful optional parameters in `template.yaml`:
+- `ExistingBucketName`: reuse an existing S3 bucket instead of creating a new one (`ExpenseDataBucket`).
+- `LayerArn`: attach a Lambda Layer ARN if you package dependencies separately.
+- `LambdaArchitecture`: `arm64` (default) or `x86_64`.
+- `OpenAiReasoningEffort`, `ClaudeThinkingEffort`, `GeminiThinkingLevel`: per-provider reasoning/thinking controls.
+- `SingleFileMode` / `SingleFileModePdfName`: process a single statement instead of all PDFs in `pdfs/`.
+
+#### 5. Upload PDFs & invoke the function
+
+Upload statement PDFs to `s3://<DataBucketName>/pdfs/` (from the stack's `DataBucketName` output), then invoke `<stack-name>-expense-ai`:
+
+```bash
+aws lambda invoke \
+  --function-name expense-ai-expense-ai \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{}' \
+  response.json && cat response.json
+```
+
+> **Note on re-deploying code changes:** If you upload a new `function.zip` to the same S3 key, CloudFormation won't detect that the S3 object contents changed. Refresh the Lambda code directly with:
+>
+> ```bash
+> aws lambda update-function-code \
+>   --function-name expense-ai-expense-ai \
+>   --s3-bucket <YOUR_CODE_BUCKET> \
+>   --s3-key releases/function.zip
+> ```
 
 ## Development & Verification
 
