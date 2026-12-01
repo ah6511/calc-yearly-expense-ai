@@ -1,5 +1,5 @@
 .env
-/pdf/**
+/pdfs/**
 /backup/**
 /transactions/**
 /venv/**

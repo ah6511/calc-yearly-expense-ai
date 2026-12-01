@@ -8,7 +8,7 @@ from expense_ai.storage.local import LocalStorage
 
 
 def test_local_storage_roundtrip(local_storage: LocalStorage, tmp_path: Path) -> None:
-    pdf_file = tmp_path / "pdf" / "20251125-statements-8506-.pdf"
+    pdf_file = tmp_path / "pdfs" / "20251125-statements-8506-.pdf"
     pdf_file.write_bytes(b"%PDF-1.4 dummy")
 
     discovered = local_storage.list_pdfs()

@@ -45,12 +45,12 @@ cp .env.example .env
 
 ## PDF Storage Locations
 
-- **Running locally (`STORAGE_BACKEND=local`)**: Statement PDFs are read from the local `pdf/` folder.
+- **Running locally (`STORAGE_BACKEND=local`)**: Statement PDFs are read from the local `pdfs/` folder.
 - **Running in AWS (`STORAGE_BACKEND=s3`)**: Statement PDFs are read from the S3 bucket specified by the `BUCKET_NAME` environment variable under the `pdfs` prefix (e.g., `s3://<BUCKET_NAME>/pdfs/`).
 
 ## Usage
 
-Run across all statement PDFs in `pdf/`:
+Run across all statement PDFs in `pdfs/`:
 
 ```bash
 uv run expense-ai
