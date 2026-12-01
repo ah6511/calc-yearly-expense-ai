@@ -21,7 +21,7 @@ async def test_pipeline_filters_excluded_and_saves_outputs(
     local_storage: LocalStorage,
     tmp_path: Path,
 ) -> None:
-    pdf_path = tmp_path / "pdf" / "20251125-statements-8506-.pdf"
+    pdf_path = tmp_path / "pdfs" / "20251125-statements-8506-.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 fake")
 
     raw_transactions = [

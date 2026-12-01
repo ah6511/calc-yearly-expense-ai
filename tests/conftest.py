@@ -65,6 +65,6 @@ def test_settings(tmp_path: Path) -> Settings:
 @pytest.fixture
 def local_storage(test_settings: Settings, tmp_path: Path) -> LocalStorage:
     """Return a LocalStorage instance rooted in `tmp_path`."""
-    pdf_dir = tmp_path / "pdf"
+    pdf_dir = tmp_path / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     return LocalStorage(settings=test_settings, base_dir=tmp_path)
