@@ -183,7 +183,6 @@ Parameters:
 Conditions:
   CreateDataBucket: !Equals [!Ref ExistingBucketName, '']
   HasLayer: !Not [!Equals [!Ref LayerArn, '']]
-  UseBedrock: !Equals [!Ref LlmProvider, 'bedrock']
 
 Resources:
   ExpenseDataBucket:
@@ -341,10 +340,9 @@ Resources:
 
   BedrockInvokePolicy:
     Type: AWS::IAM::Policy
-    Condition: UseBedrock
     Metadata:
       com.aws.cloudformation.Context:
-        why: grant Bedrock model invocation only when LlmProvider=bedrock
+        why: always attach Bedrock invoke permissions so switching LLM_PROVIDER to bedrock works without IAM redeployment
         must:
           - keep scoped to foundation-model & inference-profile ARNs
         mutable: change-with-constraints
@@ -361,7 +359,7 @@ Resources:
               - bedrock:InvokeModelWithResponseStream
             Resource:
               - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
-              - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+              - !Sub 'arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*'
 
   ExpenseAiFunction:
     Type: AWS::Lambda::Function
