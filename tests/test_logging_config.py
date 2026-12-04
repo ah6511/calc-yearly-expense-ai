@@ -20,6 +20,9 @@ def test_configure_logging_updates_existing_lambda_root_handler() -> None:
         assert root.level == logging.DEBUG
         assert lambda_handler.level == logging.DEBUG
         assert root.handlers == [lambda_handler]
+        assert logging.getLogger("httpcore").level == logging.WARNING
+        assert logging.getLogger("httpcore2").level == logging.WARNING
+        assert logging.getLogger("httpx2").level == logging.WARNING
     finally:
         root.handlers = original_handlers
         root.setLevel(original_level)
