@@ -1,0 +1,11 @@
+{
+    "withdrawal": "ATM or other withdrawal",
+    "credit card payment": "Credit card payment",
+    "zelle payment": "Zelle payment to somebody",
+    "utility expense": "Utility payment (e.g. electricity, gas, water)",
+    "communication expense": "Communication payment to telecom or ISP (e.g. att, verizon, comcast, etc)",
+    "mortgage expense": "Mortgage payment",
+    "hoa expense": "Stillwater Homeowners Association (HOA) payment",
+    "property tax expense": "Property tax payment",
+    "other": "Other withdrawal or payment"
+}

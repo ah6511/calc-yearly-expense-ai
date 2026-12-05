@@ -1,0 +1,12 @@
+{
+    "payment from": "Payment from someone else",
+    "payroll": "Payroll transaction",
+    "college savings": "Payment to or from College Savings 529 account",
+    "investment": "Fidelity brokerage (Fid Bkg) or Vanguard investment",
+    "rent payment": "Rent or lease payment (college campus or landlord)",
+    "tuition payment": "College or university tuition payment",
+    "tax refund": "Tax refund transaction",
+    "deposit": "Deposit transaction",
+    "pi payment": "Payment related to PI*",
+    "other": "Any other regular expense or payment not listed above"
+}
