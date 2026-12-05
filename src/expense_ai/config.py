@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     # Local Directories
     base_dir: Path = Field(default_factory=Path.cwd)
     pdf_dir: str = Field(default="pdfs", validation_alias="PDF_DIR")
+    criterias_dir: str = Field(default="criterias", validation_alias="CRITERIAS_DIR")
     transactions_dir: str = Field(default="transactions", validation_alias="TRANSACTIONS_DIR")
     year_total_dir: str = Field(default="year_total", validation_alias="YEAR_TOTAL_DIR")
 

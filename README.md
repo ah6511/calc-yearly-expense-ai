@@ -9,6 +9,9 @@ calc-yearly-expense-ai/
 ├── pyproject.toml                  # Dependencies & tool configuration (uv, ruff, mypy, pytest)
 ├── .env.example                    # Example environment variable configuration
 ├── template.yaml                   # AWS CloudFormation template for Lambda, S3, IAM, DLQ, and Logs
+├── criterias/
+│   ├── exclusions.json             # Exclusion criteria loaded by TypeSafe classifier
+│   └── categories.json             # Expense category criteria loaded by TypeSafe classifier
 ├── src/expense_ai/
 │   ├── config.py                   # Centralized Pydantic Settings (loads .env)
 │   ├── logging_config.py           # Structured logging configuration
@@ -74,6 +77,8 @@ The Lambda handler entrypoint is `handlers.lambda_handler.lambda_handler`, and [
 
 `boto3` is listed under `[dependency-groups].dev` for local runs and is omitted from `--no-dev` builds because the AWS Lambda Python runtime already includes `boto3`.
 
+`criterias/exclusions.json` and `criterias/categories.json` are bundled in `function.zip` and can also be overridden at runtime in S3 under `s3://<BUCKET_NAME>/criterias/`.
+
 #### 1. Package `function.zip` with `uv`
 
 Build a Linux `arm64` deployment package for Python 3.13 (use `--python-platform x86_64-manylinux_2_28` and `LambdaArchitecture=x86_64` if targeting x86_64):
@@ -92,6 +97,7 @@ uv pip install \
 
 cp -r src/expense_ai build/lambda/
 cp -r handlers build/lambda/
+cp -r criterias build/lambda/
 find build/lambda -name '__pycache__' -type d -exec rm -rf {} +
 (cd build/lambda && zip -qr ../../function.zip .)
 ```

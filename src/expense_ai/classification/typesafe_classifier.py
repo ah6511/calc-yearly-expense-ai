@@ -7,10 +7,10 @@ from typing import Protocol
 from typesafe_sdk import AsyncTypeSafeClient, Choice, TypeSafeClient
 
 from expense_ai.classification.criteria import (
-    CATEGORY_CRITERIA,
     CATEGORY_INSTRUCTIONS,
-    EXCLUSION_CRITERIA,
     EXCLUSION_INSTRUCTIONS,
+    load_category_criteria,
+    load_exclusion_criteria,
 )
 from expense_ai.config import Settings, get_settings
 from expense_ai.models import ClassificationResult
@@ -38,6 +38,8 @@ class TypeSafeClassifier(TransactionClassifier):
         settings: Settings | None = None,
         model: str | None = None,
         api_key: str | None = None,
+        exclusion_criteria: dict[str, str] | None = None,
+        category_criteria: dict[str, str] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.model = model or self.settings.typesafe_model
@@ -47,6 +49,16 @@ class TypeSafeClassifier(TransactionClassifier):
             else None
         )
         self._api_key = resolved_key
+        self.exclusion_criteria = (
+            exclusion_criteria
+            if exclusion_criteria is not None
+            else load_exclusion_criteria(self.settings)
+        )
+        self.category_criteria = (
+            category_criteria
+            if category_criteria is not None
+            else load_category_criteria(self.settings)
+        )
         self._sync_client: TypeSafeClient | None = None
 
     @property
@@ -55,16 +67,15 @@ class TypeSafeClassifier(TransactionClassifier):
             self._sync_client = TypeSafeClient(api_key=self._api_key, model=self.model)
         return self._sync_client
 
-    @staticmethod
-    def _build_questions() -> dict[str, Choice]:
+    def _build_questions(self) -> dict[str, Choice]:
         return {
             "exclude": Choice(
                 instructions=EXCLUSION_INSTRUCTIONS,
-                criteria=EXCLUSION_CRITERIA,
+                criteria=self.exclusion_criteria,
             ),
             "category": Choice(
                 instructions=CATEGORY_INSTRUCTIONS,
-                criteria=CATEGORY_CRITERIA,
+                criteria=self.category_criteria,
             ),
         }
 
