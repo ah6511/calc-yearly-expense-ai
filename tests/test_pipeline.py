@@ -7,6 +7,7 @@ from tests.conftest import FakeClassifier, FakeLLMClient
 
 from expense_ai.config import Settings
 from expense_ai.models import ClassificationResult, Transaction
+from expense_ai.pdf import REDACTED_ACCOUNT_ID
 from expense_ai.pipeline import ExpensePipeline, parse_statement_id
 from expense_ai.storage.local import LocalStorage
 
@@ -75,3 +76,39 @@ async def test_pipeline_filters_excluded_and_saves_outputs(
 
     csv_file = tmp_path / "transactions" / "total_withdrawals.csv"
     assert csv_file.exists()
+
+
+def test_pipeline_redacts_account_id_before_sending_to_llm(
+    test_settings: Settings,
+    local_storage: LocalStorage,
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "pdfs" / "20251125-statements-8506-.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 fake")
+
+    fake_llm = FakeLLMClient(
+        transactions=[
+            Transaction(date="10/24", description="City of Napervil UT Bill", amount=289.78)
+        ]
+    )
+    raw_statement = (
+        "JPMorgan Chase Bank, N.A.\n"
+        "Account Number: 000000123456789\n"
+        "10/24 City of Napervil UT Bill 289.78\n"
+    )
+    pipeline = ExpensePipeline(
+        settings=test_settings,
+        llm_client=fake_llm,
+        classifier=FakeClassifier(mapping={}),
+        storage=local_storage,
+        pdf_extractor=lambda _: raw_statement,
+    )
+
+    pipeline.extract_transactions(pdf_path)
+
+    assert len(fake_llm.calls) == 1
+    user_message = fake_llm.calls[0]["messages"][1]["content"]
+    assert "000000123456789" not in user_message
+    assert "123456789" not in user_message
+    assert f"Account Number: {REDACTED_ACCOUNT_ID}" in user_message
+    assert "10/24 City of Napervil UT Bill 289.78" in user_message

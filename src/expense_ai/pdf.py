@@ -1,12 +1,50 @@
 """PDF text extraction utilities."""
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
 from pypdf import PageObject, PdfReader
 
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+
+REDACTED_ACCOUNT_ID = "[REDACTED_ACCOUNT_ID]"
+
+_ACCOUNT_ID_LABEL_PATTERN = re.compile(
+    r"(?i)(\b(?:account|acct\.?)\s*(?:(?:number|num\.?|no\.?|id|#)\s*[:#]?|:)\s*)"
+    r"([Xx*•#]*\d[\d \t-]{2,23}\d)"
+)
+
+
+def redact_account_ids(text: str, replacement: str = REDACTED_ACCOUNT_ID) -> str:
+    """Redact bank account IDs/numbers from extracted statement text before LLM calls."""
+    variants: set[str] = set()
+    for match in _ACCOUNT_ID_LABEL_PATTERN.finditer(text):
+        raw = match.group(2).strip()
+        if not raw:
+            continue
+        variants.add(raw)
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) >= 6:
+            variants.add(digits)
+            stripped = digits.lstrip("0")
+            if len(stripped) >= 6:
+                variants.add(stripped)
+
+    if not variants:
+        return text
+
+    redacted = _ACCOUNT_ID_LABEL_PATTERN.sub(
+        lambda m: f"{m.group(1)}{replacement}",
+        text,
+    )
+    for variant in sorted(variants, key=len, reverse=True):
+        escaped = re.escape(variant)
+        prefix = r"(?<!\d)" if variant[0].isdigit() else ""
+        suffix = r"(?!\d)" if variant[-1].isdigit() else ""
+        redacted = re.sub(f"{prefix}{escaped}{suffix}", lambda _: replacement, redacted)
+    return redacted
 
 
 def _extract_page_text_in_reading_order(

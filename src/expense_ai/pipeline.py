@@ -14,7 +14,7 @@ from expense_ai.models import (
     Transaction,
     Transactions,
 )
-from expense_ai.pdf import extract_text_from_pdf
+from expense_ai.pdf import extract_text_from_pdf, redact_account_ids
 from expense_ai.prompts import load_prompt
 from expense_ai.storage import StorageBackend, create_storage
 
@@ -67,7 +67,7 @@ class ExpensePipeline:
     def extract_transactions(self, pdf_path: str | Path) -> list[Transaction]:
         """Extract raw withdrawal transactions from a statement PDF via structured LLM call."""
         local_pdf = self.storage.resolve_local_pdf(str(pdf_path))
-        doc_text = self.pdf_extractor(local_pdf)
+        doc_text = redact_account_ids(self.pdf_extractor(local_pdf))
         completion = self.llm_client.create_completion(
             response_model=Transactions,
             messages=[
