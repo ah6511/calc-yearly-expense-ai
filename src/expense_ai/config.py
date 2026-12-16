@@ -69,7 +69,7 @@ class Settings(BaseSettings):
         validation_alias="BEDROCK_EMBEDDING_MODEL_ID",
     )
 
-    # Google / Gemini
+    # Google / Gemini / Cloud Storage
     gemini_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
@@ -82,6 +82,14 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="GEMINI_THINKING_LEVEL",
     )
+    gcp_project: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("GCS_PROJECT", "GCP_PROJECT", "GOOGLE_CLOUD_PROJECT"),
+    )
+    google_application_credentials: str | None = Field(
+        default=None,
+        validation_alias="GOOGLE_APPLICATION_CREDENTIALS",
+    )
 
     # TypeSafe AI
     typesafe_api_key: SecretStr | None = Field(default=None, validation_alias="TYPESAFE_API_KEY")
@@ -90,15 +98,15 @@ class Settings(BaseSettings):
         default=5, validation_alias="TYPESAFE_MAX_CONCURRENCY"
     )
 
-    # Storage Configuration
-    storage_backend: Literal["local", "s3"] | None = Field(
-        default=None, validation_alias="STORAGE_BACKEND"
+    # Runtime & Cloud Storage Configuration
+    run_env: Literal["local", "cloud"] = Field(default="local", validation_alias="RUN_ENV")
+    cloud_provider: Literal["aws", "gcp"] | None = Field(
+        default=None, validation_alias="CLOUD_PROVIDER"
     )
-    local_mode: bool | None = Field(default=None, validation_alias="LOCAL_MODE")
-    use_local: bool | None = Field(default=None, validation_alias="USE_LOCAL")
-    bucket_name: str | None = Field(default=None, validation_alias="BUCKET_NAME")
+    s3_bucket_name: str | None = Field(default=None, validation_alias="S3_BUCKET_NAME")
+    gcs_bucket_name: str | None = Field(default=None, validation_alias="GCS_BUCKET_NAME")
 
-    # Local Directories
+    # Storage Directories / Prefixes
     base_dir: Path = Field(default_factory=Path.cwd)
     pdf_dir: str = Field(default="pdfs", validation_alias="PDF_DIR")
     criterias_dir: str = Field(default="criterias", validation_alias="CRITERIAS_DIR")
@@ -120,24 +128,90 @@ class Settings(BaseSettings):
             return stripped.upper() if stripped else None
         return v
 
-    @field_validator("openai_reasoning_effort", "claude_thinking_effort", mode="before")
+    @field_validator("run_env", mode="before")
     @classmethod
-    def _normalize_lowercase_effort(cls, v: object) -> object:
+    def _normalize_run_env(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped.lower() if stripped else "local"
+        return v
+
+    @field_validator(
+        "openai_reasoning_effort", "claude_thinking_effort", "cloud_provider", mode="before"
+    )
+    @classmethod
+    def _normalize_lowercase_optional(cls, v: object) -> object:
         if isinstance(v, str):
             stripped = v.strip()
             return stripped.lower() if stripped else None
         return v
 
+    @field_validator(
+        "s3_bucket_name",
+        "gcs_bucket_name",
+        "gcp_project",
+        "google_application_credentials",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_blank_optional_str(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped if stripped else None
+        return v
+
     @model_validator(mode="after")
-    def _resolve_storage_backend(self) -> "Settings":
-        if self.storage_backend is None:
-            if self.local_mode is True or self.use_local is True:
-                self.storage_backend = "local"
-            elif self.local_mode is False and self.use_local is False and self.bucket_name:
-                self.storage_backend = "s3"
-            else:
-                self.storage_backend = "local"
+    def _validate_runtime_config(self) -> "Settings":
+        if self.run_env == "cloud" and self.cloud_provider is None:
+            raise ValueError(
+                "CLOUD_PROVIDER ('aws' or 'gcp') must be configured when RUN_ENV is 'cloud'."
+            )
         return self
+
+    @property
+    def is_local(self) -> bool:
+        """Return True when running in local environment."""
+        return self.run_env == "local"
+
+    @property
+    def is_cloud(self) -> bool:
+        """Return True when running in a cloud environment."""
+        return self.run_env == "cloud"
+
+    @property
+    def storage_backend(self) -> Literal["local", "s3", "gcs"]:
+        """Derive storage backend strictly from run_env and cloud_provider."""
+        if self.run_env == "local":
+            return "local"
+        if self.cloud_provider == "aws":
+            return "s3"
+        if self.cloud_provider == "gcp":
+            return "gcs"
+        raise ValueError(
+            "CLOUD_PROVIDER ('aws' or 'gcp') must be configured when RUN_ENV is 'cloud'."
+        )
+
+    @property
+    def resolved_s3_bucket_name(self) -> str | None:
+        """Return normalized AWS S3 bucket name from S3_BUCKET_NAME."""
+        if not self.s3_bucket_name:
+            return None
+        cleaned = self.s3_bucket_name.strip()
+        if cleaned.startswith("s3://"):
+            cleaned = cleaned[len("s3://") :]
+        cleaned = cleaned.strip("/")
+        return cleaned or None
+
+    @property
+    def resolved_gcs_bucket_name(self) -> str | None:
+        """Return normalized Google Cloud Storage bucket name from GCS_BUCKET_NAME."""
+        if not self.gcs_bucket_name:
+            return None
+        cleaned = self.gcs_bucket_name.strip()
+        if cleaned.startswith("gs://"):
+            cleaned = cleaned[len("gs://") :]
+        cleaned = cleaned.strip("/")
+        return cleaned or None
 
     @property
     def active_model_id(self) -> str:

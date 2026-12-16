@@ -289,7 +289,7 @@ Resources:
         why: least-privilege Lambda execution role scoped to target S3 bucket, log group, and DLQ
         must:
           - scope sts:AssumeRole with aws:SourceAccount
-          - preserve s3:ListBucket + GetObject/PutObject on BUCKET_NAME
+          - preserve s3:ListBucket + GetObject/PutObject on S3_BUCKET_NAME
         mutable: change-with-constraints
     Properties:
       AssumeRolePolicyDocument:
@@ -398,9 +398,9 @@ Resources:
         - !Ref AWS::NoValue
       Environment:
         Variables:
-          STORAGE_BACKEND: s3
-          LOCAL_MODE: 'false'
-          BUCKET_NAME: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
+          RUN_ENV: cloud
+          CLOUD_PROVIDER: aws
+          S3_BUCKET_NAME: !If [CreateDataBucket, !Ref ExpenseDataBucket, !Ref ExistingBucketName]
           LLM_PROVIDER: !Ref LlmProvider
           MAX_RETRIES: !Sub '${MaxRetries}'
           MAX_TOKENS: !Sub '${MaxTokens}'

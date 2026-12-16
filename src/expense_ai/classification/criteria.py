@@ -78,6 +78,10 @@ def _try_load_from_s3(settings: Settings, key: str) -> dict[str, str] | None:
     import boto3
     from botocore.exceptions import ClientError
 
+    bucket_name = settings.resolved_s3_bucket_name
+    if not bucket_name:
+        return None
+
     client_kwargs: dict[str, Any] = {
         "service_name": "s3",
         "region_name": settings.aws_region,
@@ -93,34 +97,61 @@ def _try_load_from_s3(settings: Settings, key: str) -> dict[str, str] | None:
 
     client = boto3.client(**client_kwargs)
     try:
-        response = client.get_object(Bucket=settings.bucket_name, Key=key)
+        response = client.get_object(Bucket=bucket_name, Key=key)
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
         if code in {"NoSuchKey", "404", "NotFound"}:
             logger.info(
                 "Criteria s3://%s/%s not found; falling back to local criterias.",
-                settings.bucket_name,
+                bucket_name,
                 key,
             )
             return None
         raise
 
     raw_text = response["Body"].read().decode("utf-8")
-    return _parse_criteria_json(raw_text, f"s3://{settings.bucket_name}/{key}")
+    return _parse_criteria_json(raw_text, f"s3://{bucket_name}/{key}")
+
+
+def _try_load_from_gcs(settings: Settings, blob_name: str) -> dict[str, str] | None:
+    """Attempt to load criteria JSON from GCS; return None if the object is absent."""
+    from expense_ai.storage.gcs import create_gcs_client, get_gcs_not_found_error
+
+    bucket_name = settings.resolved_gcs_bucket_name
+    if not bucket_name:
+        return None
+
+    not_found_error = get_gcs_not_found_error()
+    client = create_gcs_client(settings)
+    blob = client.bucket(bucket_name).blob(blob_name)
+    try:
+        raw_text = blob.download_as_text(encoding="utf-8")
+    except not_found_error:
+        logger.info(
+            "Criteria gs://%s/%s not found; falling back to local criterias.",
+            bucket_name,
+            blob_name,
+        )
+        return None
+
+    return _parse_criteria_json(raw_text, f"gs://{bucket_name}/{blob_name}")
 
 
 def load_criteria(filename: str, settings: Settings | None = None) -> dict[str, str]:
-    """Load criteria mapping from S3 (when configured and present) or local JSON file."""
+    """Load criteria mapping from cloud storage (when running on cloud) or local JSON file."""
     criterias_dir = settings.criterias_dir if settings is not None else "criterias"
-    if (
-        settings is not None
-        and settings.storage_backend == "s3"
-        and settings.bucket_name
-    ):
-        s3_key = f"{criterias_dir.strip('/')}/{filename}"
-        loaded = _try_load_from_s3(settings, s3_key)
-        if loaded is not None:
-            return loaded
+    prefix = criterias_dir.strip("/")
+    remote_key = f"{prefix}/{filename}" if prefix else filename
+
+    if settings is not None and settings.run_env == "cloud":
+        if settings.cloud_provider == "aws" and settings.resolved_s3_bucket_name:
+            loaded = _try_load_from_s3(settings, remote_key)
+            if loaded is not None:
+                return loaded
+        elif settings.cloud_provider == "gcp" and settings.resolved_gcs_bucket_name:
+            loaded = _try_load_from_gcs(settings, remote_key)
+            if loaded is not None:
+                return loaded
 
     base_dir = Path(settings.base_dir) if settings is not None else None
     path = _resolve_local_criteria_path(filename, criterias_dir, base_dir=base_dir)

@@ -23,9 +23,10 @@ class S3Storage(StorageBackend):
         tmp_dir: Path = Path("/tmp"),
     ) -> None:
         self.settings = settings or get_settings()
-        if not self.settings.bucket_name:
-            raise ValueError("BUCKET_NAME must be configured when using S3Storage.")
-        self.bucket = self.settings.bucket_name
+        bucket = self.settings.resolved_s3_bucket_name
+        if not bucket:
+            raise ValueError("S3_BUCKET_NAME must be configured when using S3Storage.")
+        self.bucket = bucket
         self.tmp_dir = tmp_dir
         self.client = s3_client or self._create_client()
 

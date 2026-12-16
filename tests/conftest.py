@@ -55,7 +55,7 @@ def test_settings(tmp_path: Path) -> Settings:
     return Settings(
         _env_file=None,
         llm_provider="claude",
-        storage_backend="local",
+        run_env="local",
         base_dir=tmp_path,
         typesafe_api_key="ts_test_key",  # type: ignore[arg-type]
         claude_api_key="sk-ant-test",  # type: ignore[arg-type]

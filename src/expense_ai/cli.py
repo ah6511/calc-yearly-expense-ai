@@ -3,8 +3,9 @@
 import argparse
 import asyncio
 import logging
+from typing import Any
 
-from expense_ai.config import get_settings
+from expense_ai.config import Settings, get_settings
 from expense_ai.logging_config import configure_logging
 from expense_ai.pipeline import ExpensePipeline
 
@@ -26,9 +27,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override LLM provider (defaults to LLM_PROVIDER in .env).",
     )
     parser.add_argument(
-        "--storage",
-        choices=["local", "s3"],
-        help="Override storage backend (defaults to STORAGE_BACKEND in .env).",
+        "--run-env",
+        choices=["local", "cloud"],
+        help="Override runtime environment ('local' or 'cloud'; defaults to RUN_ENV in .env).",
+    )
+    parser.add_argument(
+        "--cloud-provider",
+        choices=["aws", "gcp"],
+        help=(
+            "Override cloud provider when running in cloud mode "
+            "('aws' or 'gcp'; defaults to CLOUD_PROVIDER in .env)."
+        ),
     )
     parser.add_argument(
         "--log-level",
@@ -40,14 +49,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    settings = get_settings()
+    overrides: dict[str, Any] = {}
 
     if args.provider:
-        settings.llm_provider = args.provider
-    if args.storage:
-        settings.storage_backend = args.storage
+        overrides["llm_provider"] = args.provider
+    if args.run_env:
+        overrides["run_env"] = args.run_env
+    if args.cloud_provider:
+        overrides["cloud_provider"] = args.cloud_provider
+
+    settings = Settings(**overrides) if overrides else get_settings()
 
     configure_logging(args.log_level or settings.log_level)
+    if args.cloud_provider and settings.run_env == "local":
+        logger.warning(
+            "--cloud-provider=%s is ignored when run_env='local'; "
+            "pass --run-env cloud to use cloud storage.",
+            args.cloud_provider,
+        )
+
     pipeline = ExpensePipeline(settings=settings)
 
     single_pdf = args.pdf or (

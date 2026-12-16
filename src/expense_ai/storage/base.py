@@ -7,10 +7,10 @@ from expense_ai.models import CategorizedTransaction
 
 
 class StorageBackend(Protocol):
-    """Unified interface for local filesystem or S3 storage."""
+    """Unified interface for local filesystem, S3, or Google Cloud Storage."""
 
     def list_pdfs(self) -> list[str]:
-        """Return sorted list of PDF identifiers (local paths or S3 keys)."""
+        """Return sorted list of PDF identifiers (local paths, S3 keys, or GCS blob names)."""
         ...
 
     def resolve_local_pdf(self, pdf_ref: str) -> Path:

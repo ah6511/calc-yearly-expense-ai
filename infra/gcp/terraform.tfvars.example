@@ -1,0 +1,39 @@
+# Copy this file to terraform.tfvars and fill in your GCP project values.
+# Never commit terraform.tfvars or plaintext API keys to version control.
+
+project_id  = "your-gcp-project-id"
+region      = "us-central1"
+name_prefix = "expense-ai"
+
+# Optional: reuse an existing GCS data bucket (must be in the same region if enable_gcs_event_function = true)
+existing_bucket_name = ""
+
+# LLM & classifier configuration
+llm_provider          = "gemini"
+gemini_model_id       = "gemini-4-neon"
+gemini_thinking_level = "MEDIUM"
+# claude_model_id        = "claude-sonnet-4-6"
+# claude_thinking_effort = ""
+# openai_model_id        = "gpt-4o-mini"
+# openai_reasoning_effort = ""
+typesafe_default_model   = "jev-latest"
+typesafe_max_concurrency = 5
+
+# Execution mode
+single_file_mode          = false
+single_file_mode_pdf_name = "20251125-statements-8506-.pdf"
+log_level                 = "INFO"
+
+# Secret Manager secret IDs (create secrets & versions out-of-band in GCP Secret Manager)
+typesafe_api_key_secret_id  = "expense-ai-typesafe-api-key"
+gemini_api_key_secret_id    = "expense-ai-gemini-api-key"
+anthropic_api_key_secret_id = ""
+openai_api_key_secret_id    = ""
+
+# IAM principals allowed to invoke the HTTP function (e.g., your user email or a scheduler SA)
+invoker_members = [
+  # "user:you@example.com",
+]
+
+# Set to true to also deploy an Eventarc GCS trigger that processes new PDFs uploaded under pdfs/
+enable_gcs_event_function = false

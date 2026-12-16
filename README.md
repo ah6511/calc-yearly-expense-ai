@@ -8,7 +8,8 @@ AI-powered pipeline that extracts withdrawal transactions from bank statement PD
 calc-yearly-expense-ai/
 ├── pyproject.toml                  # Dependencies & tool configuration (uv, ruff, mypy, pytest)
 ├── .env.example                    # Example environment variable configuration
-├── template.yaml                   # AWS CloudFormation template for Lambda, S3, IAM, DLQ, and Logs
+├── .gcloudignore                   # Excludes secrets, local PDFs, and build artifacts from GCP deploys
+├── main.py                         # Root GCP Cloud Run Functions entrypoint (re-exports handlers/cloud_run_handler.py)
 ├── criterias/
 │   ├── exclusions.json             # Exclusion criteria loaded by TypeSafe classifier
 │   └── categories.json             # Expense category criteria loaded by TypeSafe classifier
@@ -28,11 +29,19 @@ calc-yearly-expense-ai/
 │   ├── storage/
 │   │   ├── base.py                 # StorageBackend protocol
 │   │   ├── local.py                # Local filesystem storage
-│   │   └── s3.py                   # Amazon S3 storage
+│   │   ├── s3.py                   # Amazon S3 storage
+│   │   └── gcs.py                  # Google Cloud Storage
 │   ├── pipeline.py                 # End-to-end ExpensePipeline with dependency injection
 │   └── cli.py                      # CLI entrypoint (`expense-ai` or `python -m expense_ai`)
 ├── handlers/
-│   └── lambda_handler.py           # AWS Lambda handler (`handlers.lambda_handler.lambda_handler`)
+│   ├── lambda_handler.py           # AWS Lambda handler (`handlers.lambda_handler.lambda_handler`)
+│   └── cloud_run_handler.py        # GCP Cloud Run Functions handlers (`cloud_run_handler`, `cloud_run_gcs_event_handler`)
+├── infra/
+│   ├── aws/
+│   │   └── template.yaml           # AWS CloudFormation template for Lambda, S3, IAM, DLQ, and Logs
+│   └── gcp/                        # Terraform IaC for GCP Cloud Run Functions, GCS, IAM, and Secret Manager
+├── scripts/
+│   └── deploy_gcp.sh               # Bash script to package and deploy GCP Cloud Run Functions via Terraform/OpenTofu
 └── tests/                          # Offline unit & pipeline integration tests
 ```
 
@@ -46,10 +55,13 @@ cp .env.example .env
 # Edit .env with your API keys
 ```
 
-## PDF Storage Locations
+## Runtime & Storage
 
-- **Running locally (`STORAGE_BACKEND=local`)**: Statement PDFs are read from the local `pdfs/` folder.
-- **Running in AWS (`STORAGE_BACKEND=s3`)**: Statement PDFs are read from the S3 bucket specified by the `BUCKET_NAME` environment variable under the `pdfs` prefix (e.g., `s3://<BUCKET_NAME>/pdfs/`).
+The pipeline runs either **locally** (`RUN_ENV=local`) or **in the cloud** (`RUN_ENV=cloud`, with `CLOUD_PROVIDER=aws` or `CLOUD_PROVIDER=gcp`). Storage is derived automatically from the runtime environment:
+
+- **Local (`RUN_ENV=local`)**: Always uses local filesystem storage — reads statement PDFs from `pdfs/`, loads criteria from `criterias/`, and writes outputs to `transactions/` and `year_total/`.
+- **AWS (`RUN_ENV=cloud`, `CLOUD_PROVIDER=aws`)**: Uses Amazon S3 (`S3_BUCKET_NAME`) — reads PDFs from `s3://<S3_BUCKET_NAME>/pdfs/`, optionally overrides criteria from `s3://<S3_BUCKET_NAME>/criterias/`, and writes outputs to `transactions/` and `year_total/`.
+- **GCP (`RUN_ENV=cloud`, `CLOUD_PROVIDER=gcp`)**: Uses Google Cloud Storage (`GCS_BUCKET_NAME`) — reads PDFs from `gs://<GCS_BUCKET_NAME>/pdfs/`, optionally overrides criteria from `gs://<GCS_BUCKET_NAME>/criterias/`, and writes outputs to `transactions/` and `year_total/`. Authentication uses Application Default Credentials (e.g., `gcloud auth application-default login`, an attached GCP service account, or `GOOGLE_APPLICATION_CREDENTIALS`), with an optional `GCP_PROJECT` / `GCS_PROJECT` / `GOOGLE_CLOUD_PROJECT` override. For production GCP builds (without dev dependencies), install the optional `gcp` extra: `uv sync --no-dev --extra gcp` (or `uv export --no-dev --extra gcp`).
 
 ## Usage
 
@@ -65,19 +77,21 @@ Run on a single statement PDF:
 uv run expense-ai --pdf 20251125-statements-8506-.pdf
 ```
 
-Override provider or storage backend from the CLI:
+Override provider, runtime environment, or cloud provider from the CLI:
 
 ```bash
-uv run expense-ai --provider claude --storage local --log-level INFO
+uv run expense-ai --provider claude --run-env local --log-level INFO
+uv run expense-ai --provider gemini --run-env cloud --cloud-provider gcp --log-level INFO
+uv run expense-ai --provider claude --run-env cloud --cloud-provider aws --log-level INFO
 ```
 
 ### AWS Lambda (CloudFormation)
 
-The Lambda handler entrypoint is `handlers.lambda_handler.lambda_handler`, and [template.yaml](template.yaml) provisions the Lambda function, execution role, CloudWatch log group, SQS dead-letter queue, and (optionally) an encrypted S3 data bucket.
+The Lambda handler entrypoint is `handlers.lambda_handler.lambda_handler`, and [infra/aws/template.yaml](infra/aws/template.yaml) provisions the Lambda function, execution role, CloudWatch log group, SQS dead-letter queue, and (optionally) an encrypted S3 data bucket.
 
-`boto3` is listed under `[dependency-groups].dev` for local runs and is omitted from `--no-dev` builds because the AWS Lambda Python runtime already includes `boto3`.
+`boto3` and `google-cloud-storage` are included under `[dependency-groups].dev` for local development and tests, and omitted from `--no-dev` AWS Lambda builds (`boto3` is already included in the AWS Lambda Python runtime, and `google-cloud-storage` is installed only when opting into the `gcp` extra via `--extra gcp`).
 
-`criterias/exclusions.json` and `criterias/categories.json` are bundled in `function.zip` and can also be overridden at runtime in S3 under `s3://<BUCKET_NAME>/criterias/`.
+`criterias/exclusions.json` and `criterias/categories.json` are bundled in `function.zip` and can also be overridden at runtime in S3 under `s3://<S3_BUCKET_NAME>/criterias/`.
 
 #### 1. Package `function.zip` with `uv`
 
@@ -128,7 +142,7 @@ aws secretsmanager create-secret \
 ```bash
 aws cloudformation deploy \
   --stack-name expense-ai \
-  --template-file template.yaml \
+  --template-file infra/aws/template.yaml \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides \
     CodeS3Bucket=<YOUR_CODE_BUCKET> \
@@ -139,7 +153,7 @@ aws cloudformation deploy \
     GeminiThinkingLevel=MEDIUM
 ```
 
-Useful optional parameters in `template.yaml`:
+Useful optional parameters in `infra/aws/template.yaml`:
 - `ExistingBucketName`: reuse an existing S3 bucket instead of creating a new one (`ExpenseDataBucket`).
 - `LayerArn`: attach a Lambda Layer ARN if you package dependencies separately.
 - `LambdaArchitecture`: `arm64` (default) or `x86_64`.
@@ -166,6 +180,71 @@ aws lambda invoke \
 >   --s3-bucket <YOUR_CODE_BUCKET> \
 >   --s3-key releases/function.zip
 > ```
+
+### GCP Cloud Run Functions
+
+The GCP Cloud Run Functions handlers live in [handlers/cloud_run_handler.py](handlers/cloud_run_handler.py) and are re-exported at the repository root in [main.py](main.py) (the default Python source file for Google Cloud Buildpacks):
+
+- **`cloud_run_handler` (HTTP trigger)**: Runs full-year batch mode or single-file mode (using `SINGLE_FILE_MODE` or an optional `{"pdf": "..."}` JSON body / `?pdf=...` query parameter) and returns the same JSON summary schema as AWS Lambda.
+- **`cloud_run_gcs_event_handler` (GCS CloudEvent trigger)**: Processes newly finalized `.pdf` objects under `gs://<GCS_BUCKET_NAME>/pdfs/` and ignores non-PDF or output objects (`transactions/`, `year_total/`) to prevent recursive trigger loops.
+
+`functions-framework` and `google-cloud-storage` are declared under the optional `gcp` extra (`[project.optional-dependencies].gcp`) so AWS Lambda `--no-dev` builds stay lean while GCP builds include only what GCP needs.
+
+#### 1. Export GCP production dependencies
+
+Generate `requirements.txt` with the `gcp` extra before deploying from source (or install with `uv sync --no-dev --extra gcp` in a container build):
+
+```bash
+uv export --no-dev --extra gcp --no-emit-project --no-hashes -o requirements.txt
+```
+
+#### 2. Run and test locally with `functions-framework`
+
+```bash
+uv run functions-framework --source=handlers/cloud_run_handler.py --target=cloud_run_handler --port=8080
+```
+
+In another terminal:
+
+```bash
+# Run full-year batch (or SINGLE_FILE_MODE from .env)
+curl -X POST http://localhost:8080 -H "Content-Type: application/json" -d '{}'
+
+# Run a single statement PDF
+curl -X POST http://localhost:8080 \
+  -H "Content-Type: application/json" \
+  -d '{"pdf": "20251125-statements-8506-.pdf"}'
+```
+
+#### 3. Deploy to GCP with Terraform (`infra/gcp/`) and `scripts/deploy_gcp.sh`
+
+The [infra/gcp/](infra/gcp/) Terraform configuration mirrors [infra/aws/template.yaml](infra/aws/template.yaml) for GCP and provisions:
+- Required GCP APIs (optional via `manage_project_services`)
+- A private, versioned GCS data bucket (or reuses `existing_bucket_name`) and a source archive bucket
+- Dedicated least-privilege runtime (`roles/storage.objectUser` on the data bucket, `roles/secretmanager.secretAccessor` scoped to configured API key secrets, `roles/logging.logWriter`) and build service accounts
+- An IAM-authenticated HTTP Cloud Run Function (`cloud_run_handler`) with explicit `invoker_members` allowlist (never public)
+- An optional Eventarc GCS-triggered Cloud Run Function (`cloud_run_gcs_event_handler`) when `enable_gcs_event_function = true`
+
+Configure variables and deploy using [scripts/deploy_gcp.sh](scripts/deploy_gcp.sh):
+
+```bash
+# 1. Create your Terraform vars file (never commit terraform.tfvars or plaintext API keys)
+cp infra/gcp/terraform.tfvars.example infra/gcp/terraform.tfvars
+# Edit infra/gcp/terraform.tfvars with your project_id, Secret Manager secret IDs, and invoker_members
+
+# 2. Build the GCP function zip and preview the Terraform plan (dry run)
+./scripts/deploy_gcp.sh --plan-only
+
+# 3. Package and apply to GCP (supports both Terraform and OpenTofu)
+./scripts/deploy_gcp.sh
+```
+
+Other useful script flags:
+- `./scripts/deploy_gcp.sh --package-only`: build `build/gcp-function.zip` without running Terraform.
+- `./scripts/deploy_gcp.sh --auto-approve`: non-interactive apply for CI/CD.
+- `./scripts/deploy_gcp.sh --destroy`: tear down Terraform-managed GCP resources.
+
+Note: Store API keys out-of-band in Google Cloud Secret Manager before applying (referenced by secret ID in `terraform.tfvars`). [.gcloudignore](.gcloudignore) prevents local `.env`, `pdfs/`, `transactions/`, `year_total/`, `build/`, `infra/`, `scripts/`, and `function.zip` files from being uploaded if deploying directly from source.
 
 ## Development & Verification
 
