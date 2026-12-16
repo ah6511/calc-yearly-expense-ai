@@ -4,7 +4,7 @@ output "http_function_name" {
 }
 
 output "http_function_uri" {
-  description = "HTTPS trigger URI for the Expense AI HTTP Cloud Run Function (IAM-authenticated)."
+  description = "HTTPS trigger URI for the Expense AI HTTP Cloud Run Function."
   value       = google_cloudfunctions2_function.http.service_config[0].uri
 }
 

@@ -111,7 +111,7 @@ variable "min_instance_count" {
 variable "ingress_settings" {
   type        = string
   default     = "ALLOW_ALL"
-  description = "Ingress policy for the HTTP Cloud Run Function (IAM authentication is always enforced)."
+  description = "Ingress policy for the HTTP Cloud Run Function."
 
   validation {
     condition     = contains(["ALLOW_ALL", "ALLOW_INTERNAL_ONLY", "ALLOW_INTERNAL_AND_GCLB"], var.ingress_settings)
@@ -119,15 +119,16 @@ variable "ingress_settings" {
   }
 }
 
+variable "allow_unauthenticated" {
+  type        = bool
+  default     = true
+  description = "When true, grants roles/run.invoker to allUsers on the HTTP Cloud Run Function so it is publicly accessible without IAM authentication."
+}
+
 variable "invoker_members" {
   type        = list(string)
   default     = []
-  description = "IAM principals granted roles/run.invoker on the HTTP function (e.g. [\"user:you@example.com\", \"serviceAccount:scheduler@proj.iam.gserviceaccount.com\"]). Never use allUsers for private financial data."
-
-  validation {
-    condition     = !contains(var.invoker_members, "allUsers") && !contains(var.invoker_members, "allAuthenticatedUsers")
-    error_message = "Public access (allUsers / allAuthenticatedUsers) is disallowed for Expense AI."
-  }
+  description = "Additional IAM principals granted roles/run.invoker on the HTTP function (e.g. [\"user:you@example.com\", \"serviceAccount:scheduler@proj.iam.gserviceaccount.com\"])."
 }
 
 variable "enable_gcs_event_function" {

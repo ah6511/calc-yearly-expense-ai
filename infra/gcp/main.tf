@@ -209,15 +209,15 @@ resource "google_cloudfunctions2_function" "http" {
   }
 
   service_config {
-    max_instance_count               = var.max_instance_count
-    min_instance_count               = var.min_instance_count
-    available_memory                 = var.available_memory
-    available_cpu                    = var.available_cpu
-    timeout_seconds                  = var.timeout_seconds
-    ingress_settings                 = var.ingress_settings
-    all_traffic_on_latest_revision   = true
-    service_account_email            = google_service_account.runtime.email
-    environment_variables            = local.common_env_vars
+    max_instance_count             = var.max_instance_count
+    min_instance_count             = var.min_instance_count
+    available_memory               = var.available_memory
+    available_cpu                  = var.available_cpu
+    timeout_seconds                = var.timeout_seconds
+    ingress_settings               = var.ingress_settings
+    all_traffic_on_latest_revision = true
+    service_account_email          = google_service_account.runtime.email
+    environment_variables          = local.common_env_vars
 
     dynamic "secret_environment_variables" {
       for_each = local.secret_env_vars
@@ -240,9 +240,23 @@ resource "google_cloudfunctions2_function" "http" {
   ]
 }
 
-# Explicit IAM invokers for the HTTP function (private by default; never allUsers)
+# Public unauthenticated access for the HTTP function when allow_unauthenticated = true
+resource "google_cloud_run_service_iam_member" "http_public_invoker" {
+  count = var.allow_unauthenticated ? 1 : 0
+
+  project  = var.project_id
+  location = google_cloudfunctions2_function.http.location
+  service  = google_cloudfunctions2_function.http.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+# Explicit IAM invokers for the HTTP function
 resource "google_cloud_run_service_iam_member" "http_invokers" {
-  for_each = toset(var.invoker_members)
+  for_each = toset([
+    for member in var.invoker_members : member
+    if !(var.allow_unauthenticated && member == "allUsers")
+  ])
 
   project  = var.project_id
   location = google_cloudfunctions2_function.http.location
