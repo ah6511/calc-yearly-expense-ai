@@ -1,11 +1,13 @@
 """Declarative criteria for transaction exclusion and categorization."""
 
+import hashlib
 import json
 import logging
 from pathlib import Path
 from typing import Any
 
 from expense_ai.config import Settings
+from expense_ai.models import ExclusionReason, ExpenseCategory
 
 logger = logging.getLogger(__name__)
 
@@ -139,3 +141,36 @@ def load_category_criteria(settings: Settings | None = None) -> dict[str, str]:
 
 EXCLUSION_CRITERIA: dict[str, str] = load_exclusion_criteria()
 CATEGORY_CRITERIA: dict[str, str] = load_category_criteria()
+
+
+def validate_criteria_against_enums(
+    exclusion_criteria: dict[str, str],
+    category_criteria: dict[str, str],
+) -> dict[str, list[str]]:
+    """Report label drift between JSON criteria files and Python domain enums."""
+    enum_exclusions = {e.value for e in ExclusionReason}
+    json_exclusions = set(exclusion_criteria)
+    enum_categories = {c.value for c in ExpenseCategory}
+    json_categories = set(category_criteria)
+    return {
+        "extra_exclusions": sorted(json_exclusions - enum_exclusions),
+        "missing_exclusions": sorted(enum_exclusions - json_exclusions),
+        "extra_categories": sorted(json_categories - enum_categories),
+        "missing_categories": sorted(enum_categories - json_categories),
+    }
+
+
+def compute_criteria_hash(
+    exclusion_criteria: dict[str, str],
+    category_criteria: dict[str, str],
+) -> str:
+    """Return a deterministic short SHA-256 hash for a pair of criteria mappings."""
+    canonical = json.dumps(
+        {
+            "exclusions": exclusion_criteria,
+            "categories": category_criteria,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
