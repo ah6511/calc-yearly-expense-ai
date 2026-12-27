@@ -35,20 +35,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Logging level (DEBUG, INFO, WARNING, ERROR).",
     )
+    parser.add_argument(
+        "--rebuild-summaries",
+        action="store_true",
+        help="Rebuild statement totals and per-year CSVs from existing local JSON files (no API calls).",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    settings = get_settings()
+    base_settings = get_settings()
 
+    overrides: dict[str, object] = {}
     if args.provider:
-        settings.llm_provider = args.provider
+        overrides["llm_provider"] = args.provider
     if args.storage:
-        settings.storage_backend = args.storage
+        overrides["storage_backend"] = args.storage
+    settings = base_settings.model_copy(update=overrides) if overrides else base_settings
 
     configure_logging(args.log_level or settings.log_level)
     pipeline = ExpensePipeline(settings=settings)
+
+    if args.rebuild_summaries:
+        summary = pipeline.rebuild_summaries()
+        logger.info(
+            "Rebuilt %d statement totals (%d transactions, grand total %.2f).",
+            summary["statements_processed"],
+            summary["total_transactions"],
+            summary["grand_total"],
+        )
+        for year, info in summary["years"].items():
+            logger.info("Year %s: %d transactions, total %.2f", year, info["count"], info["total"])
+        return
 
     single_pdf = args.pdf or (
         settings.single_file_mode_pdf_name if settings.single_file_mode else None

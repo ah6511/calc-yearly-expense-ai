@@ -2,6 +2,7 @@
 /pdfs/**
 /backup/**
 /transactions/**
+/transactions_audit/**
 /venv/**
 /.venv/**
 **/__pycache__/**

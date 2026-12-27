@@ -15,7 +15,7 @@ calc-yearly-expense-ai/
 ├── src/expense_ai/
 │   ├── config.py                   # Centralized Pydantic Settings (loads .env)
 │   ├── logging_config.py           # Structured logging configuration
-│   ├── models.py                   # Domain models (Transaction, CategorizedTransaction, enums)
+│   ├── models.py                   # Domain models (Transaction, CategorizedTransaction, ClassifiedRecord, enums, ISO date resolution)
 │   ├── pdf.py                      # PDF text extraction
 │   ├── prompts/
 │   │   └── extract_transactions.md # Versioned extraction system prompt
@@ -28,7 +28,7 @@ calc-yearly-expense-ai/
 │   ├── storage/
 │   │   ├── base.py                 # StorageBackend protocol
 │   │   ├── local.py                # Local filesystem storage
-│   │   └── s3.py                   # Amazon S3 storage
+│   │   └── s3.py                   # Amazon S3 storage (paginated listing, temp PDF cleanup)
 │   ├── pipeline.py                 # End-to-end ExpensePipeline with dependency injection
 │   └── cli.py                      # CLI entrypoint (`expense-ai` or `python -m expense_ai`)
 ├── handlers/
@@ -51,6 +51,13 @@ cp .env.example .env
 - **Running locally (`STORAGE_BACKEND=local`)**: Statement PDFs are read from the local `pdfs/` folder.
 - **Running in AWS (`STORAGE_BACKEND=s3`)**: Statement PDFs are read from the S3 bucket specified by the `BUCKET_NAME` environment variable under the `pdfs` prefix (e.g., `s3://<BUCKET_NAME>/pdfs/`).
 
+## Outputs
+
+- `transactions/<statement_id>.json`: Categorized withdrawals with `iso_date` (handling Dec/Jan year rollover), collision-resistant `statement_id` (e.g., `20251125-8506`), `direction`, and `statement_section`.
+- `transactions_audit/<statement_id>.json` (configurable via `AUDIT_DIR`): Full classification audit trail preserving both kept and excluded transactions with exclusion reasons, confidence scores, and probability vectors.
+- `year_total/<statement_id>.json`: Per-statement total JSON containing `statement_id`, `statement_total`, and the legacy `year_total` alias.
+- `transactions/total_withdrawals.csv` and per-year `transactions/total_withdrawals_<YYYY>.csv`: Chronologically sorted CSVs with headers `date,description,amount,category,iso_date,statement_id,direction,statement_section`.
+
 ## Usage
 
 Run across all statement PDFs in `pdfs/`:
@@ -71,11 +78,23 @@ Override provider or storage backend from the CLI:
 uv run expense-ai --provider claude --storage local --log-level INFO
 ```
 
+Rebuild `year_total/*.json` and combined/per-year `total_withdrawals_*.csv` offline from existing local `transactions/*.json` files (no LLM/API calls; source JSONs are not modified):
+
+```bash
+uv run expense-ai --rebuild-summaries
+```
+
+### Additional Configuration
+
+- `MAX_CONCURRENT_STATEMENTS` (default `4`): Bounds parallel statement processing in batch mode.
+- `AUDIT_DIR` (default `transactions_audit`): Directory/S3 prefix for full classification audit logs.
+- `INCLUDE_DEPOSITS` (default `false`): Opt-in extraction of `DEPOSITS AND ADDITIONS` with `direction="credit"` into the audit trail (automatically excluded from withdrawal totals).
+
 ### AWS Lambda (CloudFormation)
 
 The Lambda handler entrypoint is `handlers.lambda_handler.lambda_handler`, and [template.yaml](template.yaml) provisions the Lambda function, execution role, CloudWatch log group, SQS dead-letter queue, and (optionally) an encrypted S3 data bucket.
 
-`boto3` is listed under `[dependency-groups].dev` for local runs and is omitted from `--no-dev` builds because the AWS Lambda Python runtime already includes `boto3`.
+`boto3` is declared under `[project.optional-dependencies].aws` (and `[dependency-groups].dev` for local runs/tests) and remains omitted from `--no-dev` builds because the AWS Lambda Python runtime already includes `boto3`.
 
 `criterias/exclusions.json` and `criterias/categories.json` are bundled in `function.zip` and can also be overridden at runtime in S3 under `s3://<BUCKET_NAME>/criterias/`.
 

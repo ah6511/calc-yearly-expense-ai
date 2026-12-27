@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from expense_ai.config import Settings, get_settings
-from expense_ai.models import CategorizedTransaction
+from expense_ai.models import CategorizedTransaction, ClassifiedRecord
 from expense_ai.storage.base import StorageBackend
 
 
@@ -22,6 +22,7 @@ class LocalStorage(StorageBackend):
         self.base_dir = Path(base_dir) if base_dir is not None else Path(self.settings.base_dir)
         self.pdf_dir = self.base_dir / self.settings.pdf_dir
         self.transactions_dir = self.base_dir / self.settings.transactions_dir
+        self.audit_dir = self.base_dir / self.settings.audit_dir
         self.year_total_dir = self.base_dir / self.settings.year_total_dir
 
     def list_pdfs(self) -> list[str]:
@@ -45,36 +46,73 @@ class LocalStorage(StorageBackend):
             raise FileNotFoundError(f"PDF file not found: {pdf_ref}")
         return path
 
+    def cleanup_local_pdf(self, local_path: Path) -> None:
+        """No-op for local PDFs since no temporary copy is created."""
+        return None
+
     def save_transactions(
         self, statement_id: str, transactions: list[CategorizedTransaction]
     ) -> str:
         self.transactions_dir.mkdir(parents=True, exist_ok=True)
         out_path = self.transactions_dir / f"{statement_id}.json"
-        payload = [tx.model_dump() for tx in transactions]
+        payload = [tx.model_dump(mode="json") for tx in transactions]
+        out_path.write_text(json.dumps(payload, indent=4), encoding="utf-8")
+        return str(out_path.resolve())
+
+    def save_audit_records(self, statement_id: str, records: list[ClassifiedRecord]) -> str:
+        self.audit_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self.audit_dir / f"{statement_id}.json"
+        payload = [rec.model_dump(mode="json") for rec in records]
+        out_path.write_text(json.dumps(payload, indent=4), encoding="utf-8")
+        return str(out_path.resolve())
+
+    def save_statement_total(self, statement_id: str, transactions_sum: float) -> str:
+        self.year_total_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self.year_total_dir / f"{statement_id}.json"
+        payload = {
+            "statement_id": statement_id,
+            "statement_total": transactions_sum,
+            "year_total": transactions_sum,
+        }
         out_path.write_text(json.dumps(payload, indent=4), encoding="utf-8")
         return str(out_path.resolve())
 
     def save_year_total(self, statement_id: str, transactions_sum: float) -> str:
-        self.year_total_dir.mkdir(parents=True, exist_ok=True)
-        out_path = self.year_total_dir / f"{statement_id}.json"
-        out_path.write_text(
-            json.dumps({"year_total": transactions_sum}, indent=4), encoding="utf-8"
-        )
-        return str(out_path.resolve())
+        return self.save_statement_total(statement_id, transactions_sum)
 
-    def save_total_withdrawals_csv(self, transactions: list[CategorizedTransaction]) -> str:
+    def save_total_withdrawals_csv(
+        self,
+        transactions: list[CategorizedTransaction],
+        *,
+        year: str | None = None,
+    ) -> str:
         self.transactions_dir.mkdir(parents=True, exist_ok=True)
-        out_path = self.transactions_dir / "total_withdrawals.csv"
+        filename = f"total_withdrawals_{year}.csv" if year else "total_withdrawals.csv"
+        out_path = self.transactions_dir / filename
         out_path.write_text(serialize_transactions_csv(transactions), encoding="utf-8")
         return str(out_path.resolve())
 
 
 def serialize_transactions_csv(transactions: list[CategorizedTransaction]) -> str:
-    """Serialize categorized transactions to CSV text with standard headers."""
-    fieldnames = ["date", "description", "amount", "category"]
+    """Serialize categorized transactions to CSV text with provenance headers."""
+    fieldnames = [
+        "date",
+        "description",
+        "amount",
+        "category",
+        "iso_date",
+        "statement_id",
+        "direction",
+        "statement_section",
+    ]
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n")
+    writer = csv.DictWriter(
+        buf,
+        fieldnames=fieldnames,
+        extrasaction="ignore",
+        lineterminator="\n",
+    )
     writer.writeheader()
     for tx in transactions:
-        writer.writerow(tx.model_dump())
+        writer.writerow(tx.model_dump(mode="json"))
     return buf.getvalue()

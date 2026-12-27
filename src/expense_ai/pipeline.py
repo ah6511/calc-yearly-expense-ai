@@ -1,30 +1,199 @@
 """End-to-end statement extraction, classification, and aggregation pipeline."""
 
 import asyncio
+import json
 import logging
+import re
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from expense_ai.classification import TransactionClassifier, TypeSafeClassifier
 from expense_ai.config import Settings, get_settings
 from expense_ai.llm import LLMClient, create_llm_client
 from expense_ai.models import (
     CategorizedTransaction,
+    ClassificationResult,
+    ClassifiedRecord,
+    ExclusionReason,
     StatementResult,
     Transaction,
+    TransactionDirection,
     Transactions,
+    resolve_iso_date,
+    transaction_sort_key,
 )
 from expense_ai.pdf import extract_text_from_pdf, redact_account_ids
 from expense_ai.prompts import load_prompt
-from expense_ai.storage import StorageBackend, create_storage
+from expense_ai.storage import LocalStorage, StorageBackend, create_storage
 
 logger = logging.getLogger(__name__)
 
+_EIGHT_DIGIT_DATE_RE = re.compile(r"\d{8}")
+_FOUR_DIGIT_YEAR_RE = re.compile(r"\d{4}")
+_GENERIC_STATEMENT_LABELS = {"statement", "statements"}
+_DEPOSITS_PROMPT_ADDENDUM = (
+    "\n\nAdditional rule:\n"
+    "    - Also extract transactions from `DEPOSITS AND ADDITIONS` with "
+    '`direction: "credit"` and `statement_section: "DEPOSITS AND ADDITIONS"` '
+    "(keeping `amount` positive)."
+)
+
 
 def parse_statement_id(pdf_path: str | Path) -> str:
-    """Derive statement identifier (e.g. '20251125') from a statement PDF path."""
-    filename = Path(pdf_path).stem
-    return filename.split("-")[0]
+    """Derive a collision-resistant statement identifier from a statement PDF path.
+
+    Examples:
+        `20251125-statements-8506-.pdf` -> `20251125-8506`
+        `20251125.pdf` -> `20251125`
+    """
+    stem = Path(pdf_path).stem
+    parts = [p for p in stem.split("-") if p]
+    if not parts:
+        return stem
+    if _EIGHT_DIGIT_DATE_RE.fullmatch(parts[0]):
+        for token in parts[1:]:
+            if token.lower() not in _GENERIC_STATEMENT_LABELS:
+                return f"{parts[0]}-{token}"
+    return parts[0]
+
+
+def _calendar_year_for_transaction(tx: CategorizedTransaction) -> str | None:
+    """Return 4-digit calendar year for a transaction if resolvable."""
+    candidate = (tx.iso_date or tx.statement_id or "")[:4]
+    if _FOUR_DIGIT_YEAR_RE.fullmatch(candidate):
+        return candidate
+    return None
+
+
+def _build_classified_outputs(
+    transactions: list[Transaction],
+    results: list[ClassificationResult],
+    statement_id: str | None = None,
+) -> tuple[list[CategorizedTransaction], list[ClassifiedRecord]]:
+    """Build kept categorized transactions and full audit records from classifier results."""
+    kept: list[CategorizedTransaction] = []
+    audit_records: list[ClassifiedRecord] = []
+
+    for tx, result in zip(transactions, results, strict=True):
+        iso_date = resolve_iso_date(tx.date, statement_id)
+        is_credit = tx.direction == TransactionDirection.CREDIT
+        excluded = result.should_exclude or is_credit
+        exclusion_choice = (
+            result.exclusion_choice
+            if result.should_exclude
+            else (ExclusionReason.DEPOSIT.value if is_credit else result.exclusion_choice)
+        )
+
+        audit_records.append(
+            ClassifiedRecord(
+                date=tx.date,
+                description=tx.description,
+                amount=tx.amount,
+                direction=tx.direction,
+                statement_section=tx.statement_section,
+                iso_date=iso_date,
+                statement_id=statement_id,
+                excluded=excluded,
+                exclusion_choice=exclusion_choice,
+                exclusion_confidence=result.exclusion_confidence,
+                exclusion_probabilities=result.exclusion_probabilities,
+                category_choice=result.category_choice,
+                category_confidence=result.category_confidence,
+                category_probabilities=result.category_probabilities,
+            )
+        )
+
+        if not excluded:
+            kept.append(
+                CategorizedTransaction(
+                    date=tx.date,
+                    description=tx.description,
+                    amount=tx.amount,
+                    direction=tx.direction,
+                    statement_section=tx.statement_section,
+                    category=result.category_choice,
+                    iso_date=iso_date,
+                    statement_id=statement_id,
+                )
+            )
+        else:
+            logger.info(
+                "Excluding transaction: %s, reason is %s",
+                tx.model_dump(mode="json"),
+                exclusion_choice,
+            )
+
+    kept.sort(key=lambda t: transaction_sort_key(t, statement_id))
+    audit_records.sort(key=lambda r: transaction_sort_key(r, statement_id))
+    return kept, audit_records
+
+
+def rebuild_local_summaries(storage: LocalStorage) -> dict[str, Any]:
+    """Rebuild statement totals and per-year CSVs from existing local transaction JSONs.
+
+    Never mutates the source `transactions/*.json` files and makes no API calls.
+    """
+    if not storage.transactions_dir.exists():
+        return {
+            "statements_processed": 0,
+            "total_transactions": 0,
+            "grand_total": 0.0,
+            "years": {},
+        }
+
+    json_files = sorted(
+        p for p in storage.transactions_dir.glob("*.json") if p.is_file()
+    )
+    all_transactions: list[CategorizedTransaction] = []
+
+    for json_path in json_files:
+        statement_id = json_path.stem
+        raw_items = json.loads(json_path.read_text(encoding="utf-8"))
+        statement_txs: list[CategorizedTransaction] = []
+        for item in raw_items:
+            tx = CategorizedTransaction.model_validate(item)
+            effective_stmt_id = tx.statement_id or statement_id
+            effective_iso_date = tx.iso_date or resolve_iso_date(tx.date, effective_stmt_id)
+            statement_txs.append(
+                tx.model_copy(
+                    update={
+                        "statement_id": effective_stmt_id,
+                        "iso_date": effective_iso_date,
+                    }
+                )
+            )
+
+        statement_total = ExpensePipeline.sum_transactions(statement_txs)
+        storage.save_statement_total(statement_id, statement_total)
+        all_transactions.extend(statement_txs)
+
+    all_transactions.sort(key=transaction_sort_key)
+    by_year: dict[str, list[CategorizedTransaction]] = defaultdict(list)
+    for tx in all_transactions:
+        year = _calendar_year_for_transaction(tx)
+        if year is not None:
+            by_year[year].append(tx)
+
+    if all_transactions:
+        storage.save_total_withdrawals_csv(all_transactions)
+        for year in sorted(by_year):
+            storage.save_total_withdrawals_csv(by_year[year], year=year)
+
+    years_summary = {
+        year: {
+            "count": len(by_year[year]),
+            "total": ExpensePipeline.sum_transactions(by_year[year]),
+        }
+        for year in sorted(by_year)
+    }
+    return {
+        "statements_processed": len(json_files),
+        "total_transactions": len(all_transactions),
+        "grand_total": ExpensePipeline.sum_transactions(all_transactions),
+        "years": years_summary,
+    }
 
 
 class ExpensePipeline:
@@ -44,7 +213,13 @@ class ExpensePipeline:
         self._classifier = classifier
         self._storage = storage
         self.pdf_extractor = pdf_extractor
-        self.system_prompt = system_prompt or load_prompt("extract_transactions.md")
+        if system_prompt is not None:
+            self.system_prompt = system_prompt
+        else:
+            prompt = load_prompt("extract_transactions.md")
+            if self.settings.include_deposits:
+                prompt = f"{prompt}{_DEPOSITS_PROMPT_ADDENDUM}"
+            self.system_prompt = prompt
 
     @property
     def llm_client(self) -> LLMClient:
@@ -65,9 +240,16 @@ class ExpensePipeline:
         return self._storage
 
     def extract_transactions(self, pdf_path: str | Path) -> list[Transaction]:
-        """Extract raw withdrawal transactions from a statement PDF via structured LLM call."""
+        """Extract raw transactions from a statement PDF via structured LLM call."""
+        statement_id = parse_statement_id(pdf_path)
         local_pdf = self.storage.resolve_local_pdf(str(pdf_path))
-        doc_text = redact_account_ids(self.pdf_extractor(local_pdf))
+        try:
+            doc_text = redact_account_ids(self.pdf_extractor(local_pdf))
+        finally:
+            cleanup = getattr(self.storage, "cleanup_local_pdf", None)
+            if callable(cleanup):
+                cleanup(local_pdf)
+
         completion = self.llm_client.create_completion(
             response_model=Transactions,
             messages=[
@@ -76,56 +258,46 @@ class ExpensePipeline:
             ],
         )
         transactions = list(completion.transactions)
-        transactions.sort(key=lambda tx: tx.date)
+        transactions.sort(key=lambda tx: transaction_sort_key(tx, statement_id))
         return transactions
 
+    def classify_transactions(
+        self,
+        transactions: list[Transaction],
+        statement_id: str | None = None,
+    ) -> tuple[list[CategorizedTransaction], list[ClassifiedRecord]]:
+        """Classify transactions synchronously and return `(kept, audit_records)`."""
+        results = [self.classifier.classify(tx.description) for tx in transactions]
+        return _build_classified_outputs(transactions, results, statement_id=statement_id)
+
+    async def classify_transactions_async(
+        self,
+        transactions: list[Transaction],
+        statement_id: str | None = None,
+    ) -> tuple[list[CategorizedTransaction], list[ClassifiedRecord]]:
+        """Classify transactions concurrently and return `(kept, audit_records)`."""
+        descriptions = [tx.description for tx in transactions]
+        results = await self.classifier.classify_many(descriptions)
+        return _build_classified_outputs(transactions, results, statement_id=statement_id)
+
     def filter_and_categorize(
-        self, transactions: list[Transaction]
+        self,
+        transactions: list[Transaction],
+        statement_id: str | None = None,
     ) -> list[CategorizedTransaction]:
         """Classify transactions synchronously and keep non-excluded ones."""
-        kept: list[CategorizedTransaction] = []
-        for tx in transactions:
-            result = self.classifier.classify(tx.description)
-            if not result.should_exclude:
-                kept.append(
-                    CategorizedTransaction(
-                        date=tx.date,
-                        description=tx.description,
-                        amount=tx.amount,
-                        category=result.category_choice,
-                    )
-                )
-            else:
-                logger.info(
-                    "Excluding transaction: %s, reason is %s",
-                    tx.model_dump(),
-                    result.exclusion_choice,
-                )
+        kept, _ = self.classify_transactions(transactions, statement_id=statement_id)
         return kept
 
     async def filter_and_categorize_async(
-        self, transactions: list[Transaction]
+        self,
+        transactions: list[Transaction],
+        statement_id: str | None = None,
     ) -> list[CategorizedTransaction]:
-        """Classify transactions concurrently via AsyncTypeSafeClient and keep non-excluded ones."""
-        descriptions = [tx.description for tx in transactions]
-        results = await self.classifier.classify_many(descriptions)
-        kept: list[CategorizedTransaction] = []
-        for tx, result in zip(transactions, results, strict=True):
-            if not result.should_exclude:
-                kept.append(
-                    CategorizedTransaction(
-                        date=tx.date,
-                        description=tx.description,
-                        amount=tx.amount,
-                        category=result.category_choice,
-                    )
-                )
-            else:
-                logger.info(
-                    "Excluding transaction: %s, reason is %s",
-                    tx.model_dump(),
-                    result.exclusion_choice,
-                )
+        """Classify transactions concurrently and keep non-excluded ones."""
+        kept, _ = await self.classify_transactions_async(
+            transactions, statement_id=statement_id
+        )
         return kept
 
     @staticmethod
@@ -133,16 +305,34 @@ class ExpensePipeline:
         """Return total sum of transaction amounts rounded to 2 decimal places."""
         return round(sum(tx.amount for tx in transactions), 2)
 
+    def _save_statement_outputs(
+        self,
+        statement_id: str,
+        categorized: list[CategorizedTransaction],
+        audit_records: list[ClassifiedRecord],
+        total: float,
+    ) -> None:
+        self.storage.save_transactions(statement_id, categorized)
+        save_audit = getattr(self.storage, "save_audit_records", None)
+        if callable(save_audit):
+            save_audit(statement_id, audit_records)
+        save_total = getattr(self.storage, "save_statement_total", None)
+        if callable(save_total):
+            save_total(statement_id, total)
+        else:
+            self.storage.save_year_total(statement_id, total)
+
     def process_statement(self, pdf_ref: str | Path) -> StatementResult:
         """Process a single PDF statement synchronously and persist JSON results."""
         statement_id = parse_statement_id(pdf_ref)
         logger.info("Processing statement %s (%s)", statement_id, pdf_ref)
         raw_transactions = self.extract_transactions(pdf_ref)
-        categorized = self.filter_and_categorize(raw_transactions)
+        categorized, audit_records = self.classify_transactions(
+            raw_transactions, statement_id=statement_id
+        )
         total = self.sum_transactions(categorized)
 
-        self.storage.save_transactions(statement_id, categorized)
-        self.storage.save_year_total(statement_id, total)
+        self._save_statement_outputs(statement_id, categorized, audit_records, total)
 
         month = statement_id[4:6] if len(statement_id) >= 6 else statement_id
         logger.info("Expense for month %s is %.2f.", month, total)
@@ -150,6 +340,8 @@ class ExpensePipeline:
             statement_id=statement_id,
             transactions=categorized,
             transactions_sum=total,
+            excluded_transactions=[r for r in audit_records if r.excluded],
+            audit_records=audit_records,
         )
 
     async def process_statement_async(self, pdf_ref: str | Path) -> StatementResult:
@@ -157,11 +349,14 @@ class ExpensePipeline:
         statement_id = parse_statement_id(pdf_ref)
         logger.info("Processing statement %s (%s)", statement_id, pdf_ref)
         raw_transactions = await asyncio.to_thread(self.extract_transactions, pdf_ref)
-        categorized = await self.filter_and_categorize_async(raw_transactions)
+        categorized, audit_records = await self.classify_transactions_async(
+            raw_transactions, statement_id=statement_id
+        )
         total = self.sum_transactions(categorized)
 
-        await asyncio.to_thread(self.storage.save_transactions, statement_id, categorized)
-        await asyncio.to_thread(self.storage.save_year_total, statement_id, total)
+        await asyncio.to_thread(
+            self._save_statement_outputs, statement_id, categorized, audit_records, total
+        )
 
         month = statement_id[4:6] if len(statement_id) >= 6 else statement_id
         logger.info("Expense for month %s is %.2f.", month, total)
@@ -169,26 +364,49 @@ class ExpensePipeline:
             statement_id=statement_id,
             transactions=categorized,
             transactions_sum=total,
+            excluded_transactions=[r for r in audit_records if r.excluded],
+            audit_records=audit_records,
         )
 
     async def process_all_statements(
         self, pdf_refs: list[str] | None = None
     ) -> tuple[float, list[CategorizedTransaction]]:
-        """Process all discovered PDF statements and write `total_withdrawals.csv`."""
+        """Process all discovered PDF statements and write combined & per-year CSVs."""
         refs = pdf_refs if pdf_refs is not None else self.storage.list_pdfs()
         if not refs:
             logger.warning("No PDF statements found to process.")
             return 0.0, []
 
-        results = await asyncio.gather(*(self.process_statement_async(ref) for ref in refs))
+        semaphore = asyncio.Semaphore(self.settings.max_concurrent_statements)
+
+        async def _bounded_process(ref: str) -> StatementResult:
+            async with semaphore:
+                return await self.process_statement_async(ref)
+
+        results = await asyncio.gather(*(_bounded_process(ref) for ref in refs))
         total_sum = round(sum(r.transactions_sum for r in results), 2)
         withdrawals = [tx for r in results for tx in r.transactions]
-        withdrawals.sort(key=lambda tx: tx.date)
+        withdrawals.sort(key=transaction_sort_key)
 
-        logger.info("The number of withdrawals for the year: %d", len(withdrawals))
-        logger.info("Total sum of withdrawals for the year: %.2f", total_sum)
+        logger.info("The number of withdrawals across statements: %d", len(withdrawals))
+        logger.info("Total sum of withdrawals across statements: %.2f", total_sum)
 
         if withdrawals:
             self.storage.save_total_withdrawals_csv(withdrawals)
+            by_year: dict[str, list[CategorizedTransaction]] = defaultdict(list)
+            for tx in withdrawals:
+                year = _calendar_year_for_transaction(tx)
+                if year is not None:
+                    by_year[year].append(tx)
+            for year in sorted(by_year):
+                self.storage.save_total_withdrawals_csv(by_year[year], year=year)
 
         return total_sum, withdrawals
+
+    def rebuild_summaries(self) -> dict[str, Any]:
+        """Rebuild statement totals and per-year CSVs for local storage without API calls."""
+        if not isinstance(self.storage, LocalStorage):
+            raise NotImplementedError(
+                "Summary rebuild is currently supported only for LocalStorage."
+            )
+        return rebuild_local_summaries(self.storage)
