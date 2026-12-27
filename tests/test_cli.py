@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from expense_ai import cli
 from expense_ai.config import Settings, get_settings
 
@@ -46,3 +48,59 @@ def test_cli_rebuild_summaries_runs_offline(tmp_path: Path) -> None:
         "year_total": 55.25,
     }
     assert (tx_dir / "total_withdrawals_2025.csv").exists()
+
+
+def test_cli_analyze_and_query_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tx_dir = tmp_path / "transactions"
+    criterias_dir = tmp_path / "criterias"
+    tx_dir.mkdir()
+    criterias_dir.mkdir()
+    (criterias_dir / "exclusions.json").write_text(
+        json.dumps({"other": "keep"}), encoding="utf-8"
+    )
+    (criterias_dir / "categories.json").write_text(
+        json.dumps({"utility expense": "u", "other": "o"}), encoding="utf-8"
+    )
+    (tx_dir / "20240124-8506.json").write_text(
+        json.dumps(
+            [{"date": "01/10", "description": "City Utility PPD ID: 123456", "amount": 100.0, "category": "utility expense"}]
+        ),
+        encoding="utf-8",
+    )
+    (tx_dir / "20250124-8506.json").write_text(
+        json.dumps(
+            [{"date": "01/10", "description": "City Utility PPD ID: 654321", "amount": 120.0, "category": "utility expense"}]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=None, storage_backend="local", base_dir=tmp_path)
+    with patch("expense_ai.cli.get_settings", return_value=settings):
+        cli.main(["--analyze"])
+
+    analytics_dir = tmp_path / "analytics"
+    for name in (
+        "merchants.json",
+        "yoy_summary.json",
+        "recurring_series.json",
+        "needs_review.json",
+        "forecast.json",
+        "expenses.db",
+    ):
+        assert (analytics_dir / name).exists()
+
+    with patch("expense_ai.cli.get_settings", return_value=settings):
+        cli.main(
+            [
+                "--query",
+                "SELECT calendar_year, ROUND(SUM(amount), 2) AS total FROM transactions GROUP BY calendar_year ORDER BY calendar_year",
+            ]
+        )
+
+    out = json.loads(capsys.readouterr().out)
+    assert out == [
+        {"calendar_year": "2024", "total": 100.0},
+        {"calendar_year": "2025", "total": 120.0},
+    ]

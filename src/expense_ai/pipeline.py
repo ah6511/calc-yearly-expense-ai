@@ -9,7 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from expense_ai.classification import TransactionClassifier, TypeSafeClassifier
+from expense_ai.analytics.loader import select_canonical_statement_files
+from expense_ai.analytics.runner import run_local_analytics
+from expense_ai.classification import (
+    RuleCachedClassifier,
+    TransactionClassifier,
+    TypeSafeClassifier,
+    compute_criteria_hash,
+    load_rules,
+)
 from expense_ai.config import Settings, get_settings
 from expense_ai.llm import LLMClient, create_llm_client
 from expense_ai.models import (
@@ -143,9 +151,7 @@ def rebuild_local_summaries(storage: LocalStorage) -> dict[str, Any]:
             "years": {},
         }
 
-    json_files = sorted(
-        p for p in storage.transactions_dir.glob("*.json") if p.is_file()
-    )
+    json_files = select_canonical_statement_files(storage.transactions_dir)
     all_transactions: list[CategorizedTransaction] = []
 
     for json_path in json_files:
@@ -230,7 +236,27 @@ class ExpensePipeline:
     @property
     def classifier(self) -> TransactionClassifier:
         if self._classifier is None:
-            self._classifier = TypeSafeClassifier(self.settings)
+            delegate = TypeSafeClassifier(self.settings)
+            if self.settings.enable_rule_cache:
+                rules = load_rules(self.settings)
+                criteria_hash = compute_criteria_hash(
+                    delegate.exclusion_criteria, delegate.category_criteria
+                )
+                cache_path = (
+                    Path(self.settings.base_dir)
+                    / self.settings.analytics_dir
+                    / "classification_cache.json"
+                    if self.settings.storage_backend == "local"
+                    else None
+                )
+                self._classifier = RuleCachedClassifier(
+                    delegate,
+                    rules=rules,
+                    criteria_hash=criteria_hash,
+                    cache_path=cache_path,
+                )
+            else:
+                self._classifier = delegate
         return self._classifier
 
     @property
@@ -410,3 +436,13 @@ class ExpensePipeline:
                 "Summary rebuild is currently supported only for LocalStorage."
             )
         return rebuild_local_summaries(self.storage)
+
+    def run_analytics(self, *, confidence_threshold: float = 0.80) -> dict[str, Any]:
+        """Compute analytics artifacts and materialize the local SQLite store."""
+        if not isinstance(self.storage, LocalStorage):
+            raise NotImplementedError(
+                "Analytics generation is currently supported only for LocalStorage."
+            )
+        return run_local_analytics(
+            self.storage, confidence_threshold=confidence_threshold
+        )

@@ -3,6 +3,7 @@
 /backup/**
 /transactions/**
 /transactions_audit/**
+/analytics/**
 /venv/**
 /.venv/**
 **/__pycache__/**
