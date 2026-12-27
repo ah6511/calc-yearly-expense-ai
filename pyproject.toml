@@ -20,6 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+aws = [
+    "boto3>=1.35.0",
+]
 analysis = [
     "ipykernel>=6.29.0",
     "matplotlib>=3.9.0",
