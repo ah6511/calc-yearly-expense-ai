@@ -1,12 +1,13 @@
 """Amazon S3 storage backend with a shared boto3 client and explicit error propagation."""
 
+import hashlib
 import json
 import logging
 from pathlib import Path
 from typing import Any
 
 from expense_ai.config import Settings, get_settings
-from expense_ai.models import CategorizedTransaction
+from expense_ai.models import CategorizedTransaction, ClassifiedRecord
 from expense_ai.storage.base import StorageBackend
 from expense_ai.storage.local import serialize_transactions_csv
 
@@ -48,12 +49,25 @@ class S3Storage(StorageBackend):
         return boto3.client(**kwargs)
 
     def list_pdfs(self, prefix: str = "pdfs") -> list[str]:
-        response = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix)
-        keys = [
-            obj["Key"]
-            for obj in response.get("Contents", [])
-            if obj["Key"].lower().endswith(".pdf")
-        ]
+        keys: list[str] = []
+        continuation_token: str | None = None
+
+        while True:
+            request_kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+            if continuation_token is not None:
+                request_kwargs["ContinuationToken"] = continuation_token
+            response = self.client.list_objects_v2(**request_kwargs)
+            keys.extend(
+                obj["Key"]
+                for obj in response.get("Contents", [])
+                if obj["Key"].lower().endswith(".pdf")
+            )
+            if not response.get("IsTruncated"):
+                break
+            continuation_token = response.get("NextContinuationToken")
+            if not continuation_token:
+                break
+
         keys.sort()
         return keys
 
@@ -62,10 +76,17 @@ class S3Storage(StorageBackend):
         if local_candidate.exists():
             return local_candidate
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.tmp_dir / Path(pdf_ref).name
+        digest = hashlib.sha256(pdf_ref.encode("utf-8")).hexdigest()[:12]
+        dest = self.tmp_dir / f"{digest}_{Path(pdf_ref).name}"
         logger.info("Downloading s3://%s/%s to %s", self.bucket, pdf_ref, dest)
         self.client.download_file(self.bucket, pdf_ref, str(dest))
         return dest
+
+    def cleanup_local_pdf(self, local_path: Path) -> None:
+        resolved_tmp = self.tmp_dir.resolve()
+        resolved_path = local_path.resolve()
+        if resolved_path.is_relative_to(resolved_tmp):
+            resolved_path.unlink(missing_ok=True)
 
     def _put_text(self, key: str, body: str) -> str:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=body.encode("utf-8"))
@@ -74,13 +95,34 @@ class S3Storage(StorageBackend):
     def save_transactions(
         self, statement_id: str, transactions: list[CategorizedTransaction]
     ) -> str:
-        payload = json.dumps([tx.model_dump() for tx in transactions], indent=4)
+        payload = json.dumps([tx.model_dump(mode="json") for tx in transactions], indent=4)
         return self._put_text(f"transactions/{statement_id}.json", payload)
 
-    def save_year_total(self, statement_id: str, transactions_sum: float) -> str:
-        payload = json.dumps({"year_total": transactions_sum}, indent=4)
+    def save_audit_records(self, statement_id: str, records: list[ClassifiedRecord]) -> str:
+        payload = json.dumps([rec.model_dump(mode="json") for rec in records], indent=4)
+        audit_prefix = self.settings.audit_dir.strip("/")
+        return self._put_text(f"{audit_prefix}/{statement_id}.json", payload)
+
+    def save_statement_total(self, statement_id: str, transactions_sum: float) -> str:
+        payload = json.dumps(
+            {
+                "statement_id": statement_id,
+                "statement_total": transactions_sum,
+                "year_total": transactions_sum,
+            },
+            indent=4,
+        )
         return self._put_text(f"year_total/{statement_id}.json", payload)
 
-    def save_total_withdrawals_csv(self, transactions: list[CategorizedTransaction]) -> str:
+    def save_year_total(self, statement_id: str, transactions_sum: float) -> str:
+        return self.save_statement_total(statement_id, transactions_sum)
+
+    def save_total_withdrawals_csv(
+        self,
+        transactions: list[CategorizedTransaction],
+        *,
+        year: str | None = None,
+    ) -> str:
         csv_text = serialize_transactions_csv(transactions)
-        return self._put_text("transactions/total_withdrawals.csv", csv_text)
+        filename = f"total_withdrawals_{year}.csv" if year else "total_withdrawals.csv"
+        return self._put_text(f"transactions/{filename}", csv_text)

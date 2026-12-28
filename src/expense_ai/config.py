@@ -111,9 +111,17 @@ class Settings(BaseSettings):
     pdf_dir: str = Field(default="pdfs", validation_alias="PDF_DIR")
     criterias_dir: str = Field(default="criterias", validation_alias="CRITERIAS_DIR")
     transactions_dir: str = Field(default="transactions", validation_alias="TRANSACTIONS_DIR")
+    audit_dir: str = Field(default="transactions_audit", validation_alias="AUDIT_DIR")
+    analytics_dir: str = Field(default="analytics", validation_alias="ANALYTICS_DIR")
+    rules_filename: str = Field(default="rules.json", validation_alias="RULES_FILENAME")
+    enable_rule_cache: bool = Field(default=True, validation_alias="ENABLE_RULE_CACHE")
     year_total_dir: str = Field(default="year_total", validation_alias="YEAR_TOTAL_DIR")
 
     # Execution Mode
+    max_concurrent_statements: int = Field(
+        default=4, ge=1, validation_alias="MAX_CONCURRENT_STATEMENTS"
+    )
+    include_deposits: bool = Field(default=False, validation_alias="INCLUDE_DEPOSITS")
     single_file_mode: bool = Field(default=False, validation_alias="SINGLE_FILE_MODE")
     single_file_mode_pdf_name: str = Field(
         default="20251125-statements-8506-.pdf",

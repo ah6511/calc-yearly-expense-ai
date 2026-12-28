@@ -1030,6 +1030,10 @@ gcp = [
     { name = "functions-framework" },
     { name = "google-cloud-storage" },
 ]
+aws = [
+    { name = "boto3" },
+]
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1047,6 +1051,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=0.70.0" },
     { name = "functions-framework", marker = "extra == 'gcp'", specifier = ">=3.8.0" },
     { name = "google-cloud-storage", marker = "extra == 'gcp'", specifier = ">=2.18.0" },
+    { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.35.0" },
     { name = "google-genai", specifier = ">=1.0.0" },
     { name = "instructor", extras = ["anthropic", "google-genai"], specifier = ">=1.7.0" },
     { name = "ipykernel", marker = "extra == 'analysis'", specifier = ">=6.29.0" },
@@ -1060,7 +1065,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'analysis'", specifier = ">=1.5.0" },
     { name = "typesafe-sdk", specifier = ">=0.7.0" },
 ]
-provides-extras = ["gcp", "analysis"]
+provides-extras = ["gcp", "aws", "analysis"]
 
 [package.metadata.requires-dev]
 dev = [
