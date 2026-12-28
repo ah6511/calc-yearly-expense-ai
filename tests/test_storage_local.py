@@ -87,3 +87,18 @@ def test_local_storage_roundtrip(local_storage: LocalStorage, tmp_path: Path) ->
     year_csv_path = Path(local_storage.save_total_withdrawals_csv(txs, year="2025"))
     assert year_csv_path.name == "total_withdrawals_2025.csv"
     assert year_csv_path.exists()
+
+    svg_artifact = Path(
+        local_storage.save_artifact("reports/chart.svg", "<svg/>", "image/svg+xml")
+    )
+    assert svg_artifact.read_text(encoding="utf-8") == "<svg/>"
+    bin_artifact = Path(
+        local_storage.save_artifact("reports/card.png", b"\x89PNG", "image/png")
+    )
+    assert bin_artifact.read_bytes() == b"\x89PNG"
+
+    try:
+        local_storage.save_artifact("../escape.txt", "nope")
+        raise AssertionError("Expected ValueError for path traversal")
+    except ValueError:
+        pass

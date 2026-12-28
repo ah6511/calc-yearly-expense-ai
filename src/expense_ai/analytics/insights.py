@@ -118,6 +118,9 @@ def compute_yoy_summary(
         year_txs = by_year_txs[year]
         monthly: dict[str, float] = {f"{m:02d}": 0.0 for m in range(1, 13)}
         categories: dict[str, float] = defaultdict(float)
+        category_monthly: dict[str, dict[str, float]] = defaultdict(
+            lambda: {f"{m:02d}": 0.0 for m in range(1, 13)}
+        )
         category_counts: Counter[str] = Counter()
         merchants: dict[str, float] = defaultdict(float)
         merchant_displays: dict[str, str] = {}
@@ -129,6 +132,7 @@ def compute_yoy_summary(
                 month_key = tx.iso_date[5:7]
                 if month_key in monthly:
                     monthly[month_key] += tx.amount
+                    category_monthly[tx.category][month_key] += tx.amount
             norm = normalize_merchant(
                 tx.description,
                 statement_section=tx.statement_section,
@@ -158,6 +162,10 @@ def compute_yoy_summary(
                 for cat, val in sorted(categories.items(), key=lambda kv: (-kv[1], kv[0]))
             },
             "merchants": {k: round(v, 2) for k, v in merchants.items()},
+            "category_monthly": {
+                cat: {m: round(val, 2) for m, val in m_map.items()}
+                for cat, m_map in category_monthly.items()
+            },
             "top_merchants": top_merchants,
         }
 
@@ -223,14 +231,18 @@ def compute_yoy_summary(
             "top_merchant_movers": merchant_movers[:15],
         }
 
-    # Remove internal full merchant map from output years payload to stay concise.
+    # Remove internal full merchant/category_monthly maps from output years payload.
     clean_years = {
-        year: {k: v for k, v in info.items() if k != "merchants"}
+        year: {k: v for k, v in info.items() if k not in {"merchants", "category_monthly"}}
         for year, info in years_data.items()
+    }
+    clean_cat_monthly = {
+        year: info["category_monthly"] for year, info in years_data.items()
     }
 
     result: dict[str, Any] = {
         "years": clean_years,
+        "category_monthly": clean_cat_monthly,
         "comparisons": comparisons,
     }
 

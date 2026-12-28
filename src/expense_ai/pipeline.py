@@ -35,6 +35,7 @@ from expense_ai.models import (
 from expense_ai.pdf import extract_text_from_pdf, redact_account_ids
 from expense_ai.prompts import load_prompt
 from expense_ai.storage import LocalStorage, StorageBackend, create_storage
+from expense_ai.visuals.runner import run_local_visuals
 
 logger = logging.getLogger(__name__)
 
@@ -445,4 +446,23 @@ class ExpensePipeline:
             )
         return run_local_analytics(
             self.storage, confidence_threshold=confidence_threshold
+        )
+
+    def run_visuals(
+        self,
+        *,
+        year: str | None = None,
+        enable_ai_images: bool = False,
+        confidence_threshold: float = 0.80,
+    ) -> dict[str, Any]:
+        """Generate SVG charts, Wrapped/Persona cards, broadsheet, and interactive HTML dashboard."""
+        if not isinstance(self.storage, LocalStorage):
+            raise NotImplementedError(
+                "Visual report generation is currently supported only for LocalStorage."
+            )
+        return run_local_visuals(
+            self.storage,
+            year=year,
+            enable_ai_images=enable_ai_images,
+            confidence_threshold=confidence_threshold,
         )

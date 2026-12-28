@@ -104,3 +104,39 @@ def test_cli_analyze_and_query_end_to_end(
         {"calendar_year": "2024", "total": 100.0},
         {"calendar_year": "2025", "total": 120.0},
     ]
+
+
+def test_cli_visualize_generates_svgs_broadsheet_and_dashboard(tmp_path: Path) -> None:
+    tx_dir = tmp_path / "transactions"
+    tx_dir.mkdir()
+    (tx_dir / "20250124-8506.json").write_text(
+        json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "category": "utility expense",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=None, storage_backend="local", base_dir=tmp_path)
+    with patch("expense_ai.cli.get_settings", return_value=settings):
+        cli.main(["--visualize", "--year", "2025"])
+
+    reports_dir = tmp_path / "reports"
+    for name in (
+        "cashflow_sankey.svg",
+        "calendar_heatmap.svg",
+        "yoy_small_multiples.svg",
+        "merchant_treemap.svg",
+        "monthly_forecast.svg",
+        "expense_wrapped_2025.svg",
+        "persona_badge_2025.svg",
+        "annual_broadsheet_2025.html",
+        "dashboard.html",
+    ):
+        assert (reports_dir / name).is_file(), f"Missing {name}"

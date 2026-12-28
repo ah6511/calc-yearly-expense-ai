@@ -54,6 +54,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run a read-only SELECT/WITH SQL query against analytics/expenses.db and print JSON.",
     )
+    parser.add_argument(
+        "--visualize",
+        action="store_true",
+        help="Generate pure-Python SVG charts, Wrapped/Persona cards, broadsheet, and offline HTML dashboard.",
+    )
+    parser.add_argument(
+        "--ai-visuals",
+        action="store_true",
+        help="Enable PII-free google-genai editorial backdrops for Wrapped/Persona cards (implies --visualize).",
+    )
+    parser.add_argument(
+        "--year",
+        default=None,
+        help="Optional focus year (YYYY) for visual reports.",
+    )
     return parser
 
 
@@ -71,7 +86,10 @@ def main(argv: list[str] | None = None) -> None:
     configure_logging(args.log_level or settings.log_level)
     pipeline = ExpensePipeline(settings=settings)
 
+    ran_offline_mode = False
+
     if args.rebuild_summaries:
+        ran_offline_mode = True
         summary = pipeline.rebuild_summaries()
         logger.info(
             "Rebuilt %d statement totals (%d transactions, grand total %.2f).",
@@ -81,10 +99,9 @@ def main(argv: list[str] | None = None) -> None:
         )
         for year, info in summary["years"].items():
             logger.info("Year %s: %d transactions, total %.2f", year, info["count"], info["total"])
-        if not args.analyze and not args.query:
-            return
 
     if args.analyze:
+        ran_offline_mode = True
         report = pipeline.run_analytics()
         logger.info(
             "Analytics complete: %d statements, %d transactions, %d unique merchants.",
@@ -120,10 +137,24 @@ def main(argv: list[str] | None = None) -> None:
         if any(drift.values()):
             logger.warning("Criteria enum drift detected: %s", drift)
         logger.info("SQLite database: %s", report["artifacts"]["database"])
-        if not args.query:
-            return
+
+    if args.visualize or args.ai_visuals:
+        ran_offline_mode = True
+        vis_report = pipeline.run_visuals(
+            year=args.year,
+            enable_ai_images=bool(args.ai_visuals),
+        )
+        logger.info(
+            "Visual reports complete for %s (%s) | AI backdrops used: %d",
+            vis_report["focus_year"],
+            vis_report["persona_title"],
+            vis_report["ai_backdrops_used"],
+        )
+        logger.info("Interactive dashboard: %s", vis_report["artifacts"]["dashboard"])
+        logger.info("Annual broadsheet: %s", vis_report["artifacts"]["annual_broadsheet"])
 
     if args.query is not None:
+        ran_offline_mode = True
         db_path = Path(settings.base_dir) / settings.analytics_dir / "expenses.db"
         if not db_path.is_file():
             logger.error(
@@ -133,6 +164,8 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
         rows = run_readonly_sql(db_path, args.query)
         print(json.dumps(rows, indent=2))
+
+    if ran_offline_mode:
         return
 
     single_pdf = args.pdf or (

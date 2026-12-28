@@ -126,3 +126,11 @@ def test_s3_saves_audit_statement_total_and_yearly_csv(tmp_path: Path) -> None:
     assert puts["transactions/total_withdrawals_2025.csv"].splitlines()[0].startswith(
         "date,description,amount,category,iso_date,statement_id,direction,statement_section"
     )
+
+    assert (
+        storage.save_artifact("reports/dashboard.html", "<html>ok</html>", "text/html")
+        == "s3://my-expense-bucket/reports/dashboard.html"
+    )
+    last_put = fake_client.put_object.call_args_list[-1].kwargs
+    assert last_put["ContentType"] == "text/html"
+    assert last_put["Body"] == b"<html>ok</html>"

@@ -125,3 +125,19 @@ class S3Storage(StorageBackend):
         csv_text = serialize_transactions_csv(transactions)
         filename = f"total_withdrawals_{year}.csv" if year else "total_withdrawals.csv"
         return self._put_text(f"transactions/{filename}", csv_text)
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        body = data if isinstance(data, bytes) else data.encode("utf-8")
+        clean_key = key.lstrip("/")
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=clean_key,
+            Body=body,
+            ContentType=content_type,
+        )
+        return f"s3://{self.bucket}/{clean_key}"

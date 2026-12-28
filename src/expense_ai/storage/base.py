@@ -47,3 +47,12 @@ class StorageBackend(Protocol):
     ) -> str:
         """Save aggregated withdrawals CSV (overall or partitioned by calendar year)."""
         ...
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Save an arbitrary visual/report artifact (SVG, HTML, PNG, etc.)."""
+        ...
