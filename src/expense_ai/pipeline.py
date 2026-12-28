@@ -20,6 +20,7 @@ from expense_ai.classification import (
 )
 from expense_ai.config import Settings, get_settings
 from expense_ai.llm import LLMClient, create_llm_client
+from expense_ai.logging_config import configure_logging
 from expense_ai.models import (
     CategorizedTransaction,
     ClassificationResult,
@@ -446,3 +447,36 @@ class ExpensePipeline:
         return run_local_analytics(
             self.storage, confidence_threshold=confidence_threshold
         )
+
+
+def run_expense_pipeline(
+    *,
+    settings: Settings | None = None,
+    pdf_name: str | None = None,
+    pipeline: ExpensePipeline | None = None,
+) -> dict[str, Any]:
+    """Run ExpensePipeline in single-file or full-year batch mode and return a summary dict."""
+    cfg = settings or get_settings()
+    configure_logging(cfg.log_level)
+    active_pipeline = pipeline or ExpensePipeline(settings=cfg)
+
+    target_pdf = pdf_name or (cfg.single_file_mode_pdf_name if cfg.single_file_mode else None)
+    if target_pdf:
+        result = asyncio.run(active_pipeline.process_statement_async(target_pdf))
+        month = (
+            result.statement_id[4:6]
+            if len(result.statement_id) >= 6
+            else result.statement_id
+        )
+        logger.info("Total withdrawals sum for month %s: %.2f", month, result.transactions_sum)
+        return {
+            "statement_id": result.statement_id,
+            "total_expense": result.transactions_sum,
+            "transactions_count": len(result.transactions),
+        }
+
+    total_sum, withdrawals = asyncio.run(active_pipeline.process_all_statements())
+    return {
+        "total_expense": total_sum,
+        "transactions_count": len(withdrawals),
+    }

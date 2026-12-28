@@ -20,6 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gcp = [
+    "functions-framework>=3.8.0",
+    "google-cloud-storage>=2.18.0",
 aws = [
     "boto3>=1.35.0",
 ]
@@ -37,6 +40,8 @@ expense-ai = "expense_ai.cli:main"
 [dependency-groups]
 dev = [
     "boto3>=1.35.0",
+    "functions-framework>=3.8.0",
+    "google-cloud-storage>=2.18.0",
     "mypy>=1.13.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

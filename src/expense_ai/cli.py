@@ -4,11 +4,12 @@ import argparse
 import asyncio
 import json
 import logging
+from typing import Any
 import sys
 from pathlib import Path
 
 from expense_ai.analytics.store import run_readonly_sql
-from expense_ai.config import get_settings
+from expense_ai.config import Settings, get_settings
 from expense_ai.logging_config import configure_logging
 from expense_ai.pipeline import ExpensePipeline
 
@@ -30,9 +31,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override LLM provider (defaults to LLM_PROVIDER in .env).",
     )
     parser.add_argument(
-        "--storage",
-        choices=["local", "s3"],
-        help="Override storage backend (defaults to STORAGE_BACKEND in .env).",
+        "--run-env",
+        choices=["local", "cloud"],
+        help="Override runtime environment ('local' or 'cloud'; defaults to RUN_ENV in .env).",
+    )
+    parser.add_argument(
+        "--cloud-provider",
+        choices=["aws", "gcp"],
+        help=(
+            "Override cloud provider when running in cloud mode "
+            "('aws' or 'gcp'; defaults to CLOUD_PROVIDER in .env)."
+        ),
     )
     parser.add_argument(
         "--log-level",
@@ -64,11 +73,22 @@ def main(argv: list[str] | None = None) -> None:
     overrides: dict[str, object] = {}
     if args.provider:
         overrides["llm_provider"] = args.provider
+    if args.run_env:
+        overrides["run_env"] = args.run_env
+    if args.cloud_provider:
+        overrides["cloud_provider"] = args.cloud_provider
     if args.storage:
         overrides["storage_backend"] = args.storage
     settings = base_settings.model_copy(update=overrides) if overrides else base_settings
 
     configure_logging(args.log_level or settings.log_level)
+    if args.cloud_provider and settings.run_env == "local":
+        logger.warning(
+            "--cloud-provider=%s is ignored when run_env='local'; "
+            "pass --run-env cloud to use cloud storage.",
+            args.cloud_provider,
+        )
+
     pipeline = ExpensePipeline(settings=settings)
 
     if args.rebuild_summaries:
