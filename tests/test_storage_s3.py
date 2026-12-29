@@ -52,7 +52,121 @@ def test_list_pdfs_paginates_across_pages(tmp_path: Path) -> None:
         "pdfs/20240223-statements-8506-.pdf",
     ]
     assert fake_client.list_objects_v2.call_count == 2
+    assert fake_client.list_objects_v2.call_args_list[0].kwargs["Prefix"] == "pdfs/"
     assert fake_client.list_objects_v2.call_args_list[1].kwargs["ContinuationToken"] == "tok-2"
+
+
+def test_list_pdfs_excludes_sibling_prefix_and_respects_empty_prefix(tmp_path: Path) -> None:
+    storage, fake_client = _make_s3_storage(tmp_path)
+    objects = [
+        "pdfs/20250124-8506.pdf",
+        "pdfs_archive/20230124-8506.pdf",
+        "pdfs/notes.txt",
+    ]
+    fake_client.list_objects_v2.side_effect = lambda **kw: {
+        "Contents": [{"Key": k} for k in objects if k.startswith(kw.get("Prefix", ""))],
+        "IsTruncated": False,
+    }
+
+    assert storage.list_pdfs() == ["pdfs/20250124-8506.pdf"]
+    assert storage.list_pdfs(prefix="") == [
+        "pdfs/20250124-8506.pdf",
+        "pdfs_archive/20230124-8506.pdf",
+    ]
+
+
+def test_s3_respects_custom_prefixes(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        run_env="cloud",
+        cloud_provider="aws",
+        s3_bucket_name="my-expense-bucket",
+        pdf_dir="statements/2025",
+        transactions_dir="out/tx",
+        audit_dir="out/audit",
+        year_total_dir="out/totals",
+        base_dir=tmp_path,
+    )
+    fake_client = MagicMock()
+    storage = S3Storage(settings=settings, s3_client=fake_client, tmp_dir=tmp_path / "s3_tmp")
+    fake_client.list_objects_v2.return_value = {
+        "Contents": [{"Key": "statements/2025/20251125-stmt.pdf"}],
+        "IsTruncated": False,
+    }
+    assert storage.list_pdfs() == ["statements/2025/20251125-stmt.pdf"]
+    assert fake_client.list_objects_v2.call_args.kwargs["Prefix"] == "statements/2025/"
+
+    txs = [
+        CategorizedTransaction(
+            date="10/24", description="Gas", amount=42.5, category="other"
+        )
+    ]
+    audit = [
+        ClassifiedRecord(
+            date="10/24",
+            description="Gas",
+            amount=42.5,
+            excluded=False,
+            exclusion_choice="other",
+            category_choice="other",
+        )
+    ]
+    assert storage.save_transactions("20251125", txs) == "s3://my-expense-bucket/out/tx/20251125.json"
+    assert storage.save_audit_records("20251125", audit) == "s3://my-expense-bucket/out/audit/20251125.json"
+    assert storage.save_statement_total("20251125", 42.5) == "s3://my-expense-bucket/out/totals/20251125.json"
+    assert (
+        storage.save_total_withdrawals_csv(txs)
+        == "s3://my-expense-bucket/out/tx/total_withdrawals.csv"
+    )
+
+
+def test_resolve_local_pdf_bare_uri_fallback_and_errors(tmp_path: Path) -> None:
+    import pytest
+    from botocore.exceptions import ClientError
+
+    storage, fake_client = _make_s3_storage(tmp_path)
+    store: dict[str, bytes] = {
+        "pdfs/20251125-statements-8506-.pdf": b"%PDF-1.4 nested",
+        "root-only.pdf": b"%PDF-1.4 root",
+    }
+
+    def _download(bucket: str, key: str, dest: str) -> None:
+        if key not in store:
+            raise ClientError(
+                {"Error": {"Code": "404", "Message": "Not Found"}}, "GetObject"
+            )
+        Path(dest).write_bytes(store[key])
+
+    fake_client.download_file.side_effect = _download
+
+    # Bare filename resolves under pdfs/
+    p_bare = storage.resolve_local_pdf("20251125-statements-8506-.pdf")
+    assert p_bare.read_bytes() == b"%PDF-1.4 nested"
+
+    # Explicit s3:// URI resolves directly
+    p_uri = storage.resolve_local_pdf("s3://my-expense-bucket/pdfs/20251125-statements-8506-.pdf")
+    assert p_uri.read_bytes() == b"%PDF-1.4 nested"
+
+    # Bare filename falls back to bucket root when absent under pdfs/
+    p_root = storage.resolve_local_pdf("root-only.pdf")
+    assert p_root.read_bytes() == b"%PDF-1.4 root"
+
+    # Mismatched bucket URI raises ValueError
+    with pytest.raises(ValueError, match="does not match configured bucket"):
+        storage.resolve_local_pdf("s3://other-bucket/pdfs/20251125-statements-8506-.pdf")
+
+    # Empty reference raises ValueError
+    with pytest.raises(ValueError, match="Invalid S3 PDF reference"):
+        storage.resolve_local_pdf("   ")
+
+    # Non-404 ClientError propagates immediately without fallback
+    fake_client.download_file.reset_mock()
+    fake_client.download_file.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "Forbidden"}}, "GetObject"
+    )
+    with pytest.raises(ClientError):
+        storage.resolve_local_pdf("forbidden.pdf")
+    assert fake_client.download_file.call_count == 1
 
 
 def test_resolve_and_cleanup_local_pdf_are_safe(tmp_path: Path) -> None:

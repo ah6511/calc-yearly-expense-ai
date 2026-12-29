@@ -4,7 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from expense_ai.config import Settings
 from expense_ai.models import ExclusionReason, ExpenseCategory
@@ -66,6 +66,10 @@ def _resolve_local_criteria_path(
             candidate = module_path.parents[parent_idx] / rel
             if candidate not in candidates:
                 candidates.append(candidate)
+
+    bundled_candidate = module_path.parent / "default_criterias" / filename
+    if bundled_candidate not in candidates:
+        candidates.append(bundled_candidate)
 
     for candidate in candidates:
         if candidate.is_file():
@@ -170,8 +174,17 @@ def load_category_criteria(settings: Settings | None = None) -> dict[str, str]:
     return load_criteria(CATEGORIES_FILENAME, settings=settings)
 
 
-EXCLUSION_CRITERIA: dict[str, str] = load_exclusion_criteria()
-CATEGORY_CRITERIA: dict[str, str] = load_category_criteria()
+if TYPE_CHECKING:
+    EXCLUSION_CRITERIA: dict[str, str]
+    CATEGORY_CRITERIA: dict[str, str]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "EXCLUSION_CRITERIA":
+        return load_exclusion_criteria()
+    if name == "CATEGORY_CRITERIA":
+        return load_category_criteria()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def validate_criteria_against_enums(

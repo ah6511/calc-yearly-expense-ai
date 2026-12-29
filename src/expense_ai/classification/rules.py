@@ -15,6 +15,10 @@ from expense_ai.models import ClassificationResult, ExclusionReason, ExpenseCate
 
 logger = logging.getLogger(__name__)
 
+_UNCACHEABLE_MERCHANT_KEYS: frozenset[str] = frozenset(
+    {"check_payment", "atm_withdrawal", "unknown_merchant"}
+)
+
 
 class MerchantRule(BaseModel):
     """User-confirmed deterministic override rule for a merchant or regex pattern."""
@@ -182,6 +186,8 @@ class RuleCachedClassifier(TransactionClassifier):
         if rule is not None:
             self.stats["rule_hits"] += 1
             return self._result_from_rule(rule), merchant_key
+        if merchant_key in _UNCACHEABLE_MERCHANT_KEYS:
+            return None, merchant_key
         cache_key = self._cache_key(merchant_key)
         if cache_key in self._cache:
             self.stats["cache_hits"] += 1
@@ -195,8 +201,9 @@ class RuleCachedClassifier(TransactionClassifier):
             return hit
         self.stats["delegate_calls"] += 1
         result = self.delegate.classify(description)
-        self._cache[self._cache_key(merchant_key)] = result
-        self._save_cache()
+        if merchant_key not in _UNCACHEABLE_MERCHANT_KEYS:
+            self._cache[self._cache_key(merchant_key)] = result
+            self._save_cache()
         return result
 
     async def classify_many(self, descriptions: list[str]) -> list[ClassificationResult]:
@@ -207,25 +214,40 @@ class RuleCachedClassifier(TransactionClassifier):
         results: list[ClassificationResult | None] = [None] * len(descriptions)
         miss_indices_by_key: dict[str, list[int]] = {}
         miss_desc_by_key: dict[str, str] = {}
+        uncacheable_misses: list[tuple[int, str]] = []
 
         for idx, desc in enumerate(descriptions):
             hit, merchant_key = self._resolve_local(desc)
             if hit is not None:
                 results[idx] = hit
+            elif merchant_key in _UNCACHEABLE_MERCHANT_KEYS:
+                uncacheable_misses.append((idx, desc))
             else:
                 if merchant_key not in miss_desc_by_key:
                     miss_desc_by_key[merchant_key] = desc
                 miss_indices_by_key.setdefault(merchant_key, []).append(idx)
 
-        if miss_desc_by_key:
-            ordered_keys = list(miss_desc_by_key)
-            ordered_descs = [miss_desc_by_key[k] for k in ordered_keys]
-            self.stats["delegate_calls"] += len(ordered_descs)
-            delegate_results = await self.delegate.classify_many(ordered_descs)
-            for key, res in zip(ordered_keys, delegate_results, strict=True):
+        ordered_keys = list(miss_desc_by_key)
+        ordered_descs = [miss_desc_by_key[k] for k in ordered_keys]
+        uncacheable_descs = [desc for _, desc in uncacheable_misses]
+        all_delegate_descs = ordered_descs + uncacheable_descs
+
+        if all_delegate_descs:
+            self.stats["delegate_calls"] += len(all_delegate_descs)
+            delegate_results = await self.delegate.classify_many(all_delegate_descs)
+            split_idx = len(ordered_descs)
+            cacheable_results = delegate_results[:split_idx]
+            uncacheable_results = delegate_results[split_idx:]
+
+            for key, res in zip(ordered_keys, cacheable_results, strict=True):
                 self._cache[self._cache_key(key)] = res
                 for idx in miss_indices_by_key[key]:
                     results[idx] = res
-            self._save_cache()
+
+            for (idx, _), res in zip(uncacheable_misses, uncacheable_results, strict=True):
+                results[idx] = res
+
+            if ordered_keys:
+                self._save_cache()
 
         return [r for r in results if r is not None]

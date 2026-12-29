@@ -121,8 +121,8 @@ variable "ingress_settings" {
 
 variable "allow_unauthenticated" {
   type        = bool
-  default     = true
-  description = "When true, grants roles/run.invoker to allUsers on the HTTP Cloud Run Function so it is publicly accessible without IAM authentication."
+  default     = false
+  description = "When false (default), requires IAM authentication to invoke the HTTP Cloud Run Function (configure invoker_members). Setting true grants roles/run.invoker to allUsers and publicly exposes financial reports and LLM triggers."
 }
 
 variable "invoker_members" {

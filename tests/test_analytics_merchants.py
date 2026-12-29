@@ -22,6 +22,17 @@ def test_detect_payment_rail_priority() -> None:
     assert detect_payment_rail("Misc Fee") == PaymentRail.OTHER
 
 
+def test_detect_payment_rail_uses_word_boundaries() -> None:
+    assert detect_payment_rail("ATMOS ENERGY UTILITY BILL 123456") == PaymentRail.OTHER
+    atmos = normalize_merchant("ATMOS ENERGY UTILITY BILL 123456")
+    assert atmos.payment_rail != PaymentRail.ATM
+    assert atmos.merchant_key != "atm_withdrawal"
+
+    assert detect_payment_rail("WASTE DISPOSAL SERVICE") == PaymentRail.OTHER
+    assert detect_payment_rail("COACH OUTLET PURCHASE") == PaymentRail.OTHER
+    assert detect_payment_rail("BEACH CLUB MEMBERSHIP") == PaymentRail.OTHER
+
+
 def test_redact_description_for_analytics_masks_sensitive_tokens() -> None:
     raw = (
         "Account Number: 000000123456789 Utility Co PPD ID: 9876543210 "

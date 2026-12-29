@@ -182,3 +182,41 @@ def test_load_criteria_uses_local_when_run_env_is_local(tmp_path: Path) -> None:
     assert loaded == {"local_only": "Local rule", "other": "Keep"}
     mock_boto.assert_not_called()
     mock_gcs.assert_not_called()
+
+
+def test_criteria_module_import_is_lazy_and_validates_attr_names(tmp_path: Path) -> None:
+    import importlib
+    import subprocess
+    import sys
+
+    import expense_ai.classification as classification_pkg
+    import expense_ai.classification.criteria as criteria_mod
+
+    # Reloading criteria in a temp directory without criterias/ must not fail at import time
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    code = (
+        "import sys, os; "
+        f"os.chdir({str(tmp_path)!r}); "
+        f"sys.path.insert(0, {str(src_root)!r}); "
+        "import pathlib; "
+        "orig = pathlib.Path.is_file; "
+        "pathlib.Path.is_file = lambda self: False if 'criterias' in str(self) else orig(self); "
+        "import expense_ai.classification; "
+        "import expense_ai.classification.criteria; "
+        "print('IMPORT_OK')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORT_OK" in proc.stdout
+
+    # Lazy attributes resolve via __getattr__ on both modules
+    importlib.reload(criteria_mod)
+    assert criteria_mod.EXCLUSION_CRITERIA == load_exclusion_criteria()
+    assert criteria_mod.CATEGORY_CRITERIA == load_category_criteria()
+    assert classification_pkg.EXCLUSION_CRITERIA == load_exclusion_criteria()
+    assert classification_pkg.CATEGORY_CRITERIA == load_category_criteria()
+
+    with pytest.raises(AttributeError):
+        _ = criteria_mod.DOES_NOT_EXIST
+    with pytest.raises(AttributeError):
+        _ = classification_pkg.DOES_NOT_EXIST
