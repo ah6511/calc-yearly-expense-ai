@@ -133,7 +133,7 @@ def _extract_request_options(
     def _err(message: str, status: int = 400) -> tuple[
         str, str | None, float, str | None, bool, str, str, tuple[dict[str, str], int]
     ]:
-        return "pipeline", None, 0.80, None, False, "json", "broadsheet", ({"error": message}, status)
+        return "calculate", None, 0.80, None, False, "json", "broadsheet", ({"error": message}, status)
 
     method = getattr(request, "method", None)
     if isinstance(method, str) and method.upper() not in {"GET", "POST"}:
@@ -285,7 +285,7 @@ def _extract_request_options(
                 return _err(brep_err)
             body_report = parsed_brep
 
-    resolved_mode = body_mode or query_mode or "pipeline"
+    resolved_mode = body_mode or query_mode or "calculate"
     resolved_pdf = body_pdf or query_pdf
     resolved_threshold = (
         body_threshold
@@ -337,19 +337,19 @@ def _extract_request_options(
 def cloud_run_handler(
     request: Any | None = None,
 ) -> tuple[dict[str, Any], int] | tuple[str, int, dict[str, str]]:
-    """GCP Cloud Run HTTP function supporting `pipeline`, `analytics`, and `visual` modes.
+    """GCP Cloud Run HTTP function supporting `calculate`, `analytics`, and `visual` modes.
 
     Accepts GET or POST requests with optional parameters via JSON body (takes precedence)
     or query string:
-    - `mode`: `"pipeline"` (default), `"analytics"`, or `"visual"`
-    - `pdf` / `pdf_name`: optional single-statement PDF override (pipeline mode only)
+    - `mode`: `"calculate"` (default), `"analytics"`, or `"visual"`
+    - `pdf` / `pdf_name`: optional single-statement PDF override (calculate mode only)
     - `confidence_threshold`: optional float in `[0.0, 1.0]` (analytics/visual modes, default `0.80`)
     - `year`: optional 4-digit year string (visual mode)
     - `enable_ai_images` / `ai_visuals`: optional bool (visual mode, default `False`)
-    - `format`: `"html"` (default for visual mode) or `"json"` (default for pipeline/analytics)
+    - `format`: `"html"` (default for visual mode) or `"json"` (default for calculate/analytics)
     - `report`: `"broadsheet"` (default) or `"dashboard"` (visual mode only)
     """
-    mode = "pipeline"
+    mode = "calculate"
     pdf_override: str | None = None
     confidence_threshold = 0.80
     year: str | None = None
