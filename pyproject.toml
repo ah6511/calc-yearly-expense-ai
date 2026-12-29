@@ -52,6 +52,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/expense_ai"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"criterias/exclusions.json" = "expense_ai/classification/default_criterias/exclusions.json"
+"criterias/categories.json" = "expense_ai/classification/default_criterias/categories.json"
+
 [tool.uv]
 package = true
 

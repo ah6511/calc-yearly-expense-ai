@@ -14,6 +14,11 @@ from expense_ai.pdf import redact_account_ids
 REDACTED_ID = "[REDACTED_ID]"
 
 _CHECK_WORD_RE = re.compile(r"\bcheck\b", re.IGNORECASE)
+_ZELLE_WORD_RE = re.compile(r"\bzelle\b", re.IGNORECASE)
+_ACH_MARKER_RE = re.compile(
+    r"\b(?:ppd\s+id|web\s+id|ccd\s+id|tel\s+id|ach|autopay|electronic)\b", re.IGNORECASE
+)
+_CARD_MARKER_RE = re.compile(r"\b(?:card|debit|pos)\b", re.IGNORECASE)
 _ACH_LABEL_VALUE_RE = re.compile(
     r"(?i)\b((?:ppd|web|ccd|tel|trace|conf(?:irmation)?|ref(?:erence)?|indn|co|orig|trn|eed|sec)"
     r"(?:\s*(?:id|no\.?|#|name))?\s*[:#]\s*)([^\s,;]+)"
@@ -60,29 +65,17 @@ def detect_payment_rail(
     statement_section: str | None = None,
 ) -> PaymentRail:
     """Detect the payment rail using description markers and optional statement section."""
-    lower = description.lower()
     section_upper = (statement_section or "").upper()
 
-    if "zelle" in lower:
+    if _ZELLE_WORD_RE.search(description):
         return PaymentRail.ZELLE
-    if "atm" in lower:
+    if _ATM_RE.search(description):
         return PaymentRail.ATM
     if _CHECK_WORD_RE.search(description) or "CHECKS PAID" in section_upper:
         return PaymentRail.CHECK
-    if any(
-        marker in lower
-        for marker in (
-            "ppd id",
-            "web id",
-            "ccd id",
-            "tel id",
-            "ach",
-            "autopay",
-            "electronic",
-        )
-    ):
+    if _ACH_MARKER_RE.search(description):
         return PaymentRail.ACH
-    if any(marker in lower for marker in ("card", "debit", "pos")):
+    if _CARD_MARKER_RE.search(description):
         return PaymentRail.CARD
     return PaymentRail.OTHER
 

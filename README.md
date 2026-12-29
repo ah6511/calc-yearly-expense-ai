@@ -317,7 +317,7 @@ The [infra/gcp/](infra/gcp/) Terraform configuration mirrors [infra/aws/template
 - Required GCP APIs (optional via `manage_project_services`)
 - A private, versioned GCS data bucket (or reuses `existing_bucket_name`) and a source archive bucket
 - Dedicated least-privilege runtime (`roles/storage.objectUser` on the data bucket, `roles/secretmanager.secretAccessor` scoped to configured API key secrets, `roles/logging.logWriter`) and build service accounts
-- An HTTP Cloud Run Function (`cloud_run_handler`) with configurable public access (`allow_unauthenticated = true` by default; set `false` and configure `invoker_members` for IAM-only authentication)
+- An HTTP Cloud Run Function (`cloud_run_handler`) with configurable public access (`allow_unauthenticated = false` by default for IAM-only authentication via `invoker_members`; set `true` only if public access is explicitly desired)
 - An optional Eventarc GCS-triggered Cloud Run Function (`cloud_run_gcs_event_handler`) when `enable_gcs_event_function = true`
 
 Configure variables and deploy using [scripts/deploy_gcp.sh](scripts/deploy_gcp.sh):

@@ -138,3 +138,95 @@ async def test_rule_cached_classifier_tiers_and_criteria_hash_invalidation(
     )
     cached3.classify("City Water PPD ID: 100003")
     assert len(calls) == 2
+
+
+async def test_rule_cached_classifier_bypasses_cache_for_generic_keys(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    cache_path = tmp_path / "analytics" / "classification_cache.json"
+    calls: list[str] = []
+
+    class CountingClassifier(FakeClassifier):
+        def classify(self, description: str) -> ClassificationResult:
+            calls.append(description)
+            return super().classify(description)
+
+        async def classify_many(self, descriptions: list[str]) -> list[ClassificationResult]:
+            return [self.classify(d) for d in descriptions]
+
+    delegate = CountingClassifier(
+        mapping={
+            "Check 1042 Rent": ClassificationResult(
+                exclusion_choice="rent payment",
+                category_choice="other",
+            ),
+            "Check 1043 Plumber": ClassificationResult(
+                exclusion_choice="other",
+                category_choice="utility expense",
+            ),
+            "Check 1044 Gardener": ClassificationResult(
+                exclusion_choice="other",
+                category_choice="other",
+            ),
+            "123456789": ClassificationResult(
+                exclusion_choice="investment",
+                category_choice="other",
+            ),
+            "987654321": ClassificationResult(
+                exclusion_choice="other",
+                category_choice="withdrawal",
+            ),
+        }
+    )
+    rules = [
+        MerchantRule(
+            pattern=r"check.*rent",
+            exclude=True,
+            exclusion_choice="rent payment",
+            category="other",
+        )
+    ]
+    cached = RuleCachedClassifier(
+        delegate,
+        rules=rules,
+        criteria_hash="abc123",
+        cache_path=cache_path,
+    )
+
+    # Tier-1 rule still matches specific check without calling delegate
+    r_rule = cached.classify("Check 1042 Rent")
+    assert r_rule.should_exclude is True
+    assert r_rule.exclusion_choice == "rent payment"
+    assert cached.stats["rule_hits"] == 1
+    assert len(calls) == 0
+
+    # Distinct checks via classify() do not poison or hit cache
+    r_plumber = cached.classify("Check 1043 Plumber")
+    r_gardener = cached.classify("Check 1044 Gardener")
+    assert r_plumber.should_exclude is False
+    assert r_plumber.category_choice == "utility expense"
+    assert r_gardener.should_exclude is False
+    assert r_gardener.category_choice == "other"
+    assert len(calls) == 2
+
+    # Distinct checks and numeric-only descriptions via classify_many() are not deduplicated
+    batch = await cached.classify_many(
+        ["Check 1043 Plumber", "Check 1044 Gardener", "123456789", "987654321"]
+    )
+    assert [r.category_choice for r in batch] == [
+        "utility expense",
+        "other",
+        "other",
+        "withdrawal",
+    ]
+    assert [r.exclusion_choice for r in batch] == [
+        "other",
+        "other",
+        "investment",
+        "other",
+    ]
+    assert len(calls) == 6
+    assert cached.stats["cache_hits"] == 0
+    assert not cache_path.exists() or json.loads(cache_path.read_text(encoding="utf-8")) == {}
