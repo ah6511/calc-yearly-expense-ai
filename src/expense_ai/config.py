@@ -28,7 +28,10 @@ class Settings(BaseSettings):
     )
     # temperature: float = Field(default=0.0, validation_alias="TEMPERATURE")
     max_retries: int = Field(default=3, validation_alias="MAX_RETRIES")
-    max_tokens: int = Field(default=4096, validation_alias="MAX_TOKENS")
+    # 16384 fits a busy monthly statement (~100+ rows of structured JSON, plus thinking
+    # tokens when enabled) and stays within every supported model's output limit
+    # (gpt-4o-mini caps at 16384).
+    max_tokens: int = Field(default=16384, ge=256, validation_alias="MAX_TOKENS")
 
     # OpenAI
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
@@ -99,7 +102,11 @@ class Settings(BaseSettings):
     typesafe_api_key: SecretStr | None = Field(default=None, validation_alias="TYPESAFE_API_KEY")
     typesafe_model: str = Field(default="jev-latest", validation_alias="TYPESAFE_DEFAULT_MODEL")
     typesafe_max_concurrency: int = Field(
-        default=5, validation_alias="TYPESAFE_MAX_CONCURRENCY"
+        default=5, ge=1, validation_alias="TYPESAFE_MAX_CONCURRENCY"
+    )
+    typesafe_max_retries: int = Field(default=3, ge=0, validation_alias="TYPESAFE_MAX_RETRIES")
+    typesafe_retry_base_delay: float = Field(
+        default=1.0, ge=0.0, validation_alias="TYPESAFE_RETRY_BASE_DELAY"
     )
 
     # Runtime & Cloud Storage Configuration

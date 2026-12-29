@@ -2,9 +2,19 @@
 
 import asyncio
 import logging
-from typing import Protocol
+import random
+import time
+from collections.abc import Awaitable, Callable
+from typing import Protocol, TypeVar
 
-from typesafe_sdk import AsyncTypeSafeClient, Choice, TypeSafeClient
+from typesafe_sdk import (
+    AsyncTypeSafeClient,
+    Choice,
+    TypeSafeAPIConnectionError,
+    TypeSafeClient,
+    TypeSafeInternalServerError,
+    TypeSafeRateLimitError,
+)
 
 from expense_ai.classification.criteria import (
     CATEGORY_INSTRUCTIONS,
@@ -16,6 +26,76 @@ from expense_ai.config import Settings, get_settings
 from expense_ai.models import ClassificationResult
 
 logger = logging.getLogger(__name__)
+
+R = TypeVar("R")
+
+# Transient failures worth retrying (rate limits, 5xx, connection errors and timeouts).
+RETRYABLE_TYPESAFE_ERRORS: tuple[type[Exception], ...] = (
+    TypeSafeRateLimitError,
+    TypeSafeInternalServerError,
+    TypeSafeAPIConnectionError,
+)
+
+
+def _backoff_delay(attempt: int, base_delay: float) -> float:
+    """Exponential backoff with jitter: base * 2^attempt * [0.5, 1.5)."""
+    return base_delay * (2**attempt) * (0.5 + random.random())
+
+
+def call_with_retry(
+    fn: Callable[[], R],
+    *,
+    max_retries: int,
+    base_delay: float,
+    description: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> R:
+    """Call `fn`, retrying transient TypeSafe errors with exponential backoff."""
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except RETRYABLE_TYPESAFE_ERRORS as exc:
+            if attempt >= max_retries:
+                raise
+            delay = _backoff_delay(attempt, base_delay)
+            logger.warning(
+                "TypeSafe call for %r failed (%s); retry %d/%d in %.1fs.",
+                description,
+                type(exc).__name__,
+                attempt + 1,
+                max_retries,
+                delay,
+            )
+            sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def call_with_retry_async(
+    fn: Callable[[], Awaitable[R]],
+    *,
+    max_retries: int,
+    base_delay: float,
+    description: str,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> R:
+    """Async variant of `call_with_retry`."""
+    for attempt in range(max_retries + 1):
+        try:
+            return await fn()
+        except RETRYABLE_TYPESAFE_ERRORS as exc:
+            if attempt >= max_retries:
+                raise
+            delay = _backoff_delay(attempt, base_delay)
+            logger.warning(
+                "TypeSafe call for %r failed (%s); retry %d/%d in %.1fs.",
+                description,
+                type(exc).__name__,
+                attempt + 1,
+                max_retries,
+                delay,
+            )
+            await sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 class TransactionClassifier(Protocol):
@@ -106,9 +186,12 @@ class TypeSafeClassifier(TransactionClassifier):
 
     def classify(self, description: str) -> ClassificationResult:
         """Classify a single transaction description synchronously."""
-        response = self.sync_client.system_one(
-            state=description,
-            questions=self._build_questions(),
+        questions = self._build_questions()
+        response = call_with_retry(
+            lambda: self.sync_client.system_one(state=description, questions=questions),
+            max_retries=self.settings.typesafe_max_retries,
+            base_delay=self.settings.typesafe_retry_base_delay,
+            description=description,
         )
         return self._parse_response(description, response)
 
@@ -124,7 +207,12 @@ class TypeSafeClassifier(TransactionClassifier):
 
             async def _one(desc: str) -> ClassificationResult:
                 async with semaphore:
-                    response = await client.system_one(state=desc, questions=questions)
+                    response = await call_with_retry_async(
+                        lambda: client.system_one(state=desc, questions=questions),
+                        max_retries=self.settings.typesafe_max_retries,
+                        base_delay=self.settings.typesafe_retry_base_delay,
+                        description=desc,
+                    )
                     return self._parse_response(desc, response)
 
             return list(await asyncio.gather(*(_one(d) for d in descriptions)))
