@@ -10,12 +10,14 @@ import pytest
 from google.api_core.exceptions import NotFound
 from tests.conftest import FakeClassifier, FakeLLMClient
 
+from expense_ai.analytics.runner import run_storage_analytics
 from expense_ai.cli import build_parser
 from expense_ai.config import Settings
 from expense_ai.models import CategorizedTransaction, ClassificationResult, Transaction
 from expense_ai.pipeline import ExpensePipeline
 from expense_ai.storage import GCSStorage, LocalStorage, S3Storage, create_storage
 from expense_ai.storage.gcs import create_gcs_client
+from expense_ai.visuals.runner import run_storage_visuals
 
 
 class FakeGCSBlob:
@@ -91,6 +93,7 @@ def _make_gcs_settings(
         "GOOGLE_APPLICATION_CREDENTIALS",
     ):
         monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.chdir(tmp_path)
     defaults: dict[str, Any] = {
         "_env_file": None,
         "run_env": "cloud",
@@ -187,7 +190,11 @@ def test_gcs_storage_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             "date": "10/24",
             "description": "City of Napervil UT Bill",
             "amount": 289.78,
+            "direction": "debit",
+            "statement_section": None,
             "category": "utility expense",
+            "iso_date": None,
+            "statement_id": None,
         }
     ]
 
@@ -195,7 +202,11 @@ def test_gcs_storage_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert total_uri == "gs://my-gcs-bucket/year_total/20251125.json"
     total_bytes, total_content_type = bucket_store["year_total/20251125.json"]
     assert total_content_type == "application/json; charset=utf-8"
-    assert json.loads(total_bytes.decode("utf-8")) == {"year_total": 289.78}
+    assert json.loads(total_bytes.decode("utf-8")) == {
+        "statement_id": "20251125",
+        "statement_total": 289.78,
+        "year_total": 289.78,
+    }
 
     csv_uri = storage.save_total_withdrawals_csv(txs)
     assert csv_uri == "gs://my-gcs-bucket/transactions/total_withdrawals.csv"
@@ -203,8 +214,8 @@ def test_gcs_storage_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert csv_content_type == "text/csv; charset=utf-8"
     csv_lines = csv_bytes.decode("utf-8").strip().splitlines()
     assert csv_lines == [
-        "date,description,amount,category",
-        "10/24,City of Napervil UT Bill,289.78,utility expense",
+        "date,description,amount,category,iso_date,statement_id,direction,statement_section",
+        "10/24,City of Napervil UT Bill,289.78,utility expense,,,debit,",
     ]
 
 
@@ -450,19 +461,143 @@ async def test_pipeline_end_to_end_with_gcs_storage(
     assert len(withdrawals) == 1
     assert withdrawals[0].category == "utility expense"
 
-    assert json.loads(bucket_store["transactions/20251125.json"][0].decode("utf-8")) == [
+    assert json.loads(bucket_store["transactions/20251125-8506.json"][0].decode("utf-8")) == [
         {
             "date": "10/24",
             "description": "City of Napervil UT Bill",
             "amount": 289.78,
+            "direction": "debit",
+            "statement_section": None,
             "category": "utility expense",
+            "iso_date": "2025-10-24",
+            "statement_id": "20251125-8506",
         }
     ]
-    assert json.loads(bucket_store["year_total/20251125.json"][0].decode("utf-8")) == {
-        "year_total": 289.78
+    assert json.loads(bucket_store["year_total/20251125-8506.json"][0].decode("utf-8")) == {
+        "statement_id": "20251125-8506",
+        "statement_total": 289.78,
+        "year_total": 289.78,
     }
+    assert "transactions_audit/20251125-8506.json" in bucket_store
     csv_lines = bucket_store["transactions/total_withdrawals.csv"][0].decode("utf-8").splitlines()
     assert csv_lines == [
-        "date,description,amount,category",
-        "10/24,City of Napervil UT Bill,289.78,utility expense",
+        "date,description,amount,category,iso_date,statement_id,direction,statement_section",
+        "10/24,City of Napervil UT Bill,289.78,utility expense,2025-10-24,20251125-8506,debit,",
     ]
+
+
+def test_gcs_run_storage_analytics_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _make_gcs_settings(tmp_path, monkeypatch)
+    fake_client = FakeGCSClient()
+    bucket_store = fake_client._bucket_store("my-gcs-bucket")
+    bucket_store["transactions/20250124-8506.json"] = (
+        json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "iso_date": "2025-01-10",
+                    "statement_id": "20250124-8506",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "category": "utility expense",
+                }
+            ]
+        ).encode("utf-8"),
+        "application/json",
+    )
+    bucket_store["transactions/nested/ignore.json"] = (b"[]", "application/json")
+    bucket_store["transactions_audit/20250124-8506.json"] = (
+        json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "iso_date": "2025-01-10",
+                    "statement_id": "20250124-8506",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "excluded": False,
+                    "exclusion_choice": "other",
+                    "category_choice": "utility expense",
+                }
+            ]
+        ).encode("utf-8"),
+        "application/json",
+    )
+
+    storage = GCSStorage(
+        settings=settings, gcs_client=fake_client, tmp_dir=tmp_path / "gcs_tmp"
+    )
+    assert storage.list_json_keys("transactions") == ["transactions/20250124-8506.json"]
+
+    with (
+        patch(
+            "expense_ai.analytics.runner.load_exclusion_criteria",
+            return_value={"other": "keep"},
+        ),
+        patch(
+            "expense_ai.analytics.runner.load_category_criteria",
+            return_value={"utility expense": "u", "other": "o"},
+        ),
+    ):
+        report = run_storage_analytics(storage, settings)
+    assert report["mode"] == "analytics"
+    assert report["storage_backend"] == "gcs"
+    assert report["total_transactions"] == 1
+    assert report["audit_records_loaded"] == 1
+    for key in (
+        "analytics/merchants.json",
+        "analytics/yearly_summary.json",
+        "analytics/recurring_series.json",
+        "analytics/needs_review.json",
+        "analytics/forecast.json",
+        "analytics/expenses.db",
+    ):
+        assert key in bucket_store, f"Missing {key} in GCS bucket"
+    assert bucket_store["analytics/expenses.db"][1] == "application/x-sqlite3"
+    assert bucket_store["analytics/expenses.db"][0].startswith(b"SQLite format 3")
+
+
+def test_gcs_run_storage_visuals_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _make_gcs_settings(tmp_path, monkeypatch)
+    fake_client = FakeGCSClient()
+    bucket_store = fake_client._bucket_store("my-gcs-bucket")
+    bucket_store["transactions/20250124-8506.json"] = (
+        json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "iso_date": "2025-01-10",
+                    "statement_id": "20250124-8506",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "category": "utility expense",
+                }
+            ]
+        ).encode("utf-8"),
+        "application/json",
+    )
+
+    storage = GCSStorage(
+        settings=settings, gcs_client=fake_client, tmp_dir=tmp_path / "gcs_tmp"
+    )
+    report = run_storage_visuals(storage, settings, year="2025")
+    assert report["mode"] == "visual"
+    assert report["storage_backend"] == "gcs"
+    assert report["focus_year"] == "2025"
+    for key, expected_ct in (
+        ("reports/cashflow_sankey.svg", "image/svg+xml"),
+        ("reports/calendar_heatmap.svg", "image/svg+xml"),
+        ("reports/category_monthly.svg", "image/svg+xml"),
+        ("reports/category_treemap.svg", "image/svg+xml"),
+        ("reports/monthly_forecast.svg", "image/svg+xml"),
+        ("reports/expense_wrapped_2025.svg", "image/svg+xml"),
+        ("reports/persona_badge_2025.svg", "image/svg+xml"),
+        ("reports/annual_broadsheet_2025.html", "text/html"),
+        ("reports/dashboard.html", "text/html"),
+    ):
+        assert key in bucket_store, f"Missing {key} in GCS bucket"
+        assert bucket_store[key][1] == expected_ct

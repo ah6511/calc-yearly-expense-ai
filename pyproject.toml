@@ -23,6 +23,7 @@ dependencies = [
 gcp = [
     "functions-framework>=3.8.0",
     "google-cloud-storage>=2.18.0",
+]
 aws = [
     "boto3>=1.35.0",
 ]

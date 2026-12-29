@@ -10,7 +10,12 @@ from typing import Any
 
 from expense_ai.analytics.insights import RecurringSeries
 from expense_ai.analytics.merchants import build_merchant_registry, normalize_merchant
-from expense_ai.models import CategorizedTransaction, ClassifiedRecord
+from expense_ai.models import (
+    CategorizedTransaction,
+    ClassifiedRecord,
+    resolve_reporting_month,
+    resolve_reporting_year,
+)
 
 _LEADING_COMMENTS_RE = re.compile(r"^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.DOTALL)
 _FORBIDDEN_SQL_RE = re.compile(
@@ -77,12 +82,8 @@ CREATE TABLE merchants (
 );
 
 CREATE TABLE recurring_series (
-    merchant_key TEXT PRIMARY KEY,
-    merchant_display TEXT NOT NULL,
-    category TEXT NOT NULL,
-    payment_rail TEXT NOT NULL,
+    category TEXT PRIMARY KEY,
     cadence TEXT NOT NULL,
-    pattern_type TEXT NOT NULL,
     baseline_amount REAL NOT NULL,
     latest_amount REAL NOT NULL,
     pct_change REAL NOT NULL,
@@ -170,8 +171,9 @@ def build_analytics_db(
                     statement_section=tx.statement_section,
                     aliases=aliases,
                 )
-                cal_year = tx.iso_date[:4] if tx.iso_date and len(tx.iso_date) >= 4 else None
-                cal_month = tx.iso_date[:7] if tx.iso_date and len(tx.iso_date) >= 7 else None
+                cal_year = resolve_reporting_year(tx.statement_id, tx.iso_date)
+                rep_month = resolve_reporting_month(tx.statement_id, tx.iso_date)
+                cal_month = f"{cal_year}-{rep_month}" if cal_year and rep_month else None
                 tx_rows.append(
                     (
                         stmt_id,
@@ -211,7 +213,7 @@ def build_analytics_db(
                     statement_section=rec.statement_section,
                     aliases=aliases,
                 )
-                cal_year = rec.iso_date[:4] if rec.iso_date and len(rec.iso_date) >= 4 else None
+                cal_year = resolve_reporting_year(rec.statement_id, rec.iso_date)
                 audit_rows.append(
                     (
                         rec.statement_id,
@@ -250,12 +252,8 @@ def build_analytics_db(
 
             series_rows = [
                 (
-                    s.merchant_key,
-                    s.merchant_display,
                     s.category,
-                    s.payment_rail,
                     s.cadence,
-                    s.pattern_type,
                     s.baseline_amount,
                     s.latest_amount,
                     s.pct_change,
@@ -299,7 +297,7 @@ def build_analytics_db(
                 merchant_rows,
             )
             conn.executemany(
-                "INSERT INTO recurring_series VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO recurring_series VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 series_rows,
             )
             conn.commit()

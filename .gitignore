@@ -4,6 +4,7 @@
 /transactions/**
 /transactions_audit/**
 /analytics/**
+/reports/**
 /venv/**
 /.venv/**
 **/__pycache__/**

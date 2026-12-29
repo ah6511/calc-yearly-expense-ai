@@ -1033,7 +1033,6 @@ gcp = [
 aws = [
     { name = "boto3" },
 ]
-]
 
 [package.dev-dependencies]
 dev = [

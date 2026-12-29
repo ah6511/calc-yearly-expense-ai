@@ -8,5 +8,6 @@
     "tax refund": "Tax refund transaction",
     "deposit": "Deposit transaction",
     "pi payment": "Payment related to PI*",
+    "simplebills payment": "Payment to Simplebills",
     "other": "Any other regular expense or payment not listed above"
 }

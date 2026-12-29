@@ -126,3 +126,49 @@ class S3Storage(StorageBackend):
         csv_text = serialize_transactions_csv(transactions)
         filename = f"total_withdrawals_{year}.csv" if year else "total_withdrawals.csv"
         return self._put_text(f"transactions/{filename}", csv_text)
+
+    def list_json_keys(self, directory: str) -> list[str]:
+        clean_prefix = directory.strip("/")
+        list_prefix = f"{clean_prefix}/" if clean_prefix else ""
+        keys: list[str] = []
+        continuation_token: str | None = None
+
+        while True:
+            request_kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": list_prefix}
+            if continuation_token is not None:
+                request_kwargs["ContinuationToken"] = continuation_token
+            response = self.client.list_objects_v2(**request_kwargs)
+            for obj in response.get("Contents", []):
+                key = obj["Key"]
+                remainder = key[len(list_prefix) :] if list_prefix else key
+                if "/" not in remainder and remainder.lower().endswith(".json"):
+                    keys.append(key)
+            if not response.get("IsTruncated"):
+                break
+            continuation_token = response.get("NextContinuationToken")
+            if not continuation_token:
+                break
+
+        keys.sort()
+        return keys
+
+    def read_text(self, key: str) -> str:
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        raw: bytes = response["Body"].read()
+        return raw.decode("utf-8")
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        clean_key = key.lstrip("/")
+        body = data if isinstance(data, bytes) else data.encode("utf-8")
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=clean_key,
+            Body=body,
+            ContentType=content_type,
+        )
+        return f"s3://{self.bucket}/{clean_key}"

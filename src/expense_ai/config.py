@@ -82,6 +82,10 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="GEMINI_THINKING_LEVEL",
     )
+    gemini_image_model_id: str = Field(
+        default="gemini-2.5-flash-image",
+        validation_alias="GEMINI_IMAGE_MODEL_ID",
+    )
     gcp_project: str | None = Field(
         default=None,
         validation_alias=AliasChoices("GCS_PROJECT", "GCP_PROJECT", "GOOGLE_CLOUD_PROJECT"),
@@ -113,6 +117,7 @@ class Settings(BaseSettings):
     transactions_dir: str = Field(default="transactions", validation_alias="TRANSACTIONS_DIR")
     audit_dir: str = Field(default="transactions_audit", validation_alias="AUDIT_DIR")
     analytics_dir: str = Field(default="analytics", validation_alias="ANALYTICS_DIR")
+    reports_dir: str = Field(default="reports", validation_alias="REPORTS_DIR")
     rules_filename: str = Field(default="rules.json", validation_alias="RULES_FILENAME")
     enable_rule_cache: bool = Field(default=True, validation_alias="ENABLE_RULE_CACHE")
     year_total_dir: str = Field(default="year_total", validation_alias="YEAR_TOTAL_DIR")

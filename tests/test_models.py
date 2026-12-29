@@ -15,6 +15,8 @@ from expense_ai.models import (
     TransactionDirection,
     Transactions,
     resolve_iso_date,
+    resolve_reporting_month,
+    resolve_reporting_year,
 )
 
 
@@ -60,6 +62,19 @@ def test_resolve_iso_date_handles_formats_and_year_rollover() -> None:
     assert resolve_iso_date("02/30", "20250301") is None
     assert resolve_iso_date("not-a-date", "20250124") is None
     assert resolve_iso_date("01/02", None) is None
+
+
+def test_resolve_reporting_year_and_month_prefer_statement_period() -> None:
+    # Rollover Dec transaction inside Jan 2024 statement groups under 2024-01
+    assert resolve_reporting_year("20240124-8506", "2023-12-30") == "2024"
+    assert resolve_reporting_month("20240124-8506", "2023-12-30") == "01"
+    # Fallback to iso_date when statement_id is missing or non-numeric
+    assert resolve_reporting_year(None, "2025-03-14") == "2025"
+    assert resolve_reporting_month(None, "2025-03-14") == "03"
+    assert resolve_reporting_year("legacy-stmt", "2024-07-01") == "2024"
+    assert resolve_reporting_month("legacy-stmt", "2024-07-01") == "07"
+    assert resolve_reporting_year(None, None) is None
+    assert resolve_reporting_month(None, None) is None
 
 
 def test_classification_result_and_statement_result_audit_fields() -> None:

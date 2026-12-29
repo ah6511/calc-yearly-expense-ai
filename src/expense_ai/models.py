@@ -10,6 +10,8 @@ _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _FULL_SLASH_DATE_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})$")
 _SHORT_SLASH_DATE_RE = re.compile(r"^(\d{1,2})/(\d{1,2})$")
 _STATEMENT_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})")
+_STATEMENT_YEAR_RE = re.compile(r"^(\d{4})")
+_STATEMENT_MONTH_RE = re.compile(r"^\d{4}(\d{2})")
 
 
 class ExclusionReason(StrEnum):
@@ -24,6 +26,7 @@ class ExclusionReason(StrEnum):
     TAX_REFUND = "tax refund"
     DEPOSIT = "deposit"
     PI_PAYMENT = "pi payment"
+    SIMPLEBILLS_PAYMENT = "simplebills payment"
     OTHER = "other"
 
 
@@ -91,6 +94,36 @@ def resolve_iso_date(tx_date: str, statement_id: str | None = None) -> str | Non
             except ValueError:
                 return None
 
+    return None
+
+
+def resolve_reporting_year(
+    statement_id: str | None,
+    iso_date: str | None = None,
+) -> str | None:
+    """Resolve the reporting year for grouping, preferring statement year over rollover date."""
+    if statement_id:
+        match = _STATEMENT_YEAR_RE.match(statement_id.strip())
+        if match:
+            return match.group(1)
+    if iso_date and len(iso_date) >= 4 and iso_date[:4].isdigit():
+        return iso_date[:4]
+    return None
+
+
+def resolve_reporting_month(
+    statement_id: str | None,
+    iso_date: str | None = None,
+) -> str | None:
+    """Resolve the reporting month (`MM`) for grouping, preferring statement month."""
+    if statement_id:
+        match = _STATEMENT_MONTH_RE.match(statement_id.strip())
+        if match and 1 <= int(match.group(1)) <= 12:
+            return match.group(1)
+    if iso_date and len(iso_date) >= 7 and iso_date[5:7].isdigit():
+        month = int(iso_date[5:7])
+        if 1 <= month <= 12:
+            return iso_date[5:7]
     return None
 
 

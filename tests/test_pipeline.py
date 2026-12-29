@@ -166,13 +166,7 @@ async def test_pipeline_sorts_rollover_and_partitions_by_year(
         "2025-01-02",
     ]
 
-    csv_2024 = list(
-        csv.DictReader(
-            (tmp_path / "transactions" / "total_withdrawals_2024.csv")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        )
-    )
+    assert not (tmp_path / "transactions" / "total_withdrawals_2024.csv").exists()
     csv_2025 = list(
         csv.DictReader(
             (tmp_path / "transactions" / "total_withdrawals_2025.csv")
@@ -180,8 +174,7 @@ async def test_pipeline_sorts_rollover_and_partitions_by_year(
             .splitlines()
         )
     )
-    assert [r["iso_date"] for r in csv_2024] == ["2024-12-23", "2024-12-30"]
-    assert [r["iso_date"] for r in csv_2025] == ["2025-01-02"]
+    assert [r["iso_date"] for r in csv_2025] == ["2024-12-23", "2024-12-30", "2025-01-02"]
 
 
 def test_pipeline_redacts_account_id_before_sending_to_llm(
@@ -246,8 +239,8 @@ def test_rebuild_local_summaries_backfills_without_mutating_sources(
     assert summary["total_transactions"] == 3
     assert summary["grand_total"] == 120.0
     assert summary["years"] == {
-        "2024": {"count": 2, "total": 60.0},
-        "2025": {"count": 1, "total": 60.0},
+        "2024": {"count": 1, "total": 40.0},
+        "2025": {"count": 2, "total": 80.0},
     }
     assert src_2024.read_text(encoding="utf-8") == raw_2024
     assert src_2025.read_text(encoding="utf-8") == raw_2025
