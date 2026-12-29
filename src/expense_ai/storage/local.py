@@ -92,6 +92,35 @@ class LocalStorage(StorageBackend):
         out_path.write_text(serialize_transactions_csv(transactions), encoding="utf-8")
         return str(out_path.resolve())
 
+    def list_json_keys(self, directory: str) -> list[str]:
+        target_dir = self.base_dir / directory
+        if not target_dir.exists() or not target_dir.is_dir():
+            return []
+        return sorted(str(p) for p in target_dir.glob("*.json") if p.is_file())
+
+    def read_text(self, key: str) -> str:
+        path = Path(key)
+        if not path.is_absolute() and not path.exists():
+            path = self.base_dir / key
+        return path.read_text(encoding="utf-8")
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        resolved_base = self.base_dir.resolve()
+        out_path = (resolved_base / key).resolve()
+        if not out_path.is_relative_to(resolved_base):
+            raise ValueError(f"Artifact path escapes base directory: {key}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            out_path.write_bytes(data)
+        else:
+            out_path.write_text(data, encoding="utf-8")
+        return str(out_path)
+
 
 def serialize_transactions_csv(transactions: list[CategorizedTransaction]) -> str:
     """Serialize categorized transactions to CSV text with provenance headers."""

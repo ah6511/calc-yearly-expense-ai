@@ -1,5 +1,6 @@
 """Unit and Functions Framework integration tests for AWS Lambda and GCP Cloud Run handlers."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -7,7 +8,9 @@ from unittest.mock import patch
 import functions_framework
 import pytest
 from handlers.cloud_run_handler import cloud_run_gcs_event_handler, cloud_run_handler
+from handlers.cloud_run_handler import main as cloud_run_main
 from handlers.lambda_handler import lambda_handler
+from handlers.lambda_handler import main as lambda_main
 from tests.conftest import FakeClassifier, FakeLLMClient
 
 from expense_ai.config import Settings
@@ -18,7 +21,9 @@ from expense_ai.storage.local import LocalStorage
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _build_local_pipeline(tmp_path: Path, *, single_file_mode: bool = False) -> tuple[Settings, ExpensePipeline]:
+def _build_local_pipeline(
+    tmp_path: Path, *, single_file_mode: bool = False
+) -> tuple[Settings, ExpensePipeline]:
     pdf_dir = tmp_path / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     (pdf_dir / "20251125-statements-8506-.pdf").write_bytes(b"%PDF-1.4 nov")
@@ -63,7 +68,7 @@ def _build_local_pipeline(tmp_path: Path, *, single_file_mode: bool = False) -> 
     return settings, pipeline
 
 
-def test_run_expense_pipeline_batch_and_single_file(tmp_path: Path) -> None:
+def test_run_expense_pipeline_modes(tmp_path: Path) -> None:
     settings, pipeline = _build_local_pipeline(tmp_path, single_file_mode=False)
 
     batch_summary = run_expense_pipeline(settings=settings, pipeline=pipeline)
@@ -74,30 +79,224 @@ def test_run_expense_pipeline_batch_and_single_file(tmp_path: Path) -> None:
 
     single_summary = run_expense_pipeline(
         settings=settings,
+        mode="pipeline",
         pdf_name="20251125-statements-8506-.pdf",
         pipeline=pipeline,
     )
     assert single_summary == {
-        "statement_id": "20251125",
+        "statement_id": "20251125-8506",
         "total_expense": 100.0,
         "transactions_count": 1,
     }
 
+    analytics_summary = run_expense_pipeline(
+        settings=settings,
+        mode="analytics",
+        confidence_threshold=0.85,
+        pipeline=pipeline,
+    )
+    assert analytics_summary["mode"] == "analytics"
+    assert analytics_summary["storage_backend"] == "local"
+    assert analytics_summary["statements_loaded"] == 2
+    assert analytics_summary["total_transactions"] == 2
+    assert Path(analytics_summary["artifacts"]["database"]).is_file()
+    assert json.loads(
+        Path(analytics_summary["artifacts"]["yearly_summary"]).read_text(encoding="utf-8")
+    )["years"]["2025"]["total"] == 200.0
 
-def test_lambda_handler_batch_and_event_pdf_override() -> None:
+    visual_summary = run_expense_pipeline(
+        settings=settings,
+        mode="visual",
+        year="2025",
+        enable_ai_images=False,
+        pipeline=pipeline,
+    )
+    assert visual_summary["mode"] == "visual"
+    assert visual_summary["storage_backend"] == "local"
+    assert visual_summary["focus_year"] == "2025"
+    assert visual_summary["ai_backdrops_used"] == 0
+    assert Path(visual_summary["artifacts"]["dashboard"]).is_file()
+    assert Path(visual_summary["artifacts"]["expense_wrapped"]).is_file()
+
+    with pytest.raises(ValueError, match="Invalid mode"):
+        run_expense_pipeline(settings=settings, mode="unknown", pipeline=pipeline)
+
+    with pytest.raises(ValueError, match="cannot be used when mode is 'analytics'"):
+        run_expense_pipeline(
+            settings=settings,
+            mode="analytics",
+            pdf_name="20251125-statements-8506-.pdf",
+            pipeline=pipeline,
+        )
+
+    with pytest.raises(ValueError, match="cannot be used when mode is 'visual'"):
+        run_expense_pipeline(
+            settings=settings,
+            mode="visual",
+            pdf_name="20251125-statements-8506-.pdf",
+            pipeline=pipeline,
+        )
+
+    with pytest.raises(ValueError, match="'year' must be a 4-digit year string"):
+        run_expense_pipeline(settings=settings, mode="visual", year="25", pipeline=pipeline)
+
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        run_expense_pipeline(
+            settings=settings,
+            mode="analytics",
+            confidence_threshold=True,
+            pipeline=pipeline,
+        )
+
+    with pytest.raises(ValueError, match="'enable_ai_images' must be a boolean"):
+        run_expense_pipeline(
+            settings=settings,
+            mode="visual",
+            enable_ai_images="yes",  # type: ignore[arg-type]
+            pipeline=pipeline,
+        )
+
+
+def test_lambda_handler_pipeline_analytics_and_visual_modes() -> None:
     expected_batch = {"total_expense": 200.0, "transactions_count": 2}
     with patch("handlers.lambda_handler.run_expense_pipeline", return_value=expected_batch) as mock_run:
         assert lambda_handler({}) == expected_batch
-    mock_run.assert_called_once_with(pdf_name=None)
+    mock_run.assert_called_once_with(
+        mode="pipeline",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
 
     expected_single = {
-        "statement_id": "20251125",
+        "statement_id": "20251125-8506",
         "total_expense": 100.0,
         "transactions_count": 1,
     }
     with patch("handlers.lambda_handler.run_expense_pipeline", return_value=expected_single) as mock_run:
-        assert lambda_handler({"pdf": "20251125-statements-8506-.pdf"}) == expected_single
-    mock_run.assert_called_once_with(pdf_name="20251125-statements-8506-.pdf")
+        assert (
+            lambda_handler({"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"})
+            == expected_single
+        )
+    mock_run.assert_called_once_with(
+        mode="pipeline",
+        pdf_name="20251125-statements-8506-.pdf",
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
+
+    expected_analytics = {"mode": "analytics", "total_transactions": 2}
+    with patch(
+        "handlers.lambda_handler.run_expense_pipeline", return_value=expected_analytics
+    ) as mock_run:
+        assert (
+            lambda_handler({"mode": "ANALYTICS", "confidence_threshold": 0.9})
+            == expected_analytics
+        )
+    mock_run.assert_called_once_with(
+        mode="analytics",
+        pdf_name=None,
+        confidence_threshold=0.9,
+        year=None,
+        enable_ai_images=False,
+    )
+
+    expected_visual = {"mode": "visual", "focus_year": "2025"}
+    with patch(
+        "handlers.lambda_handler.run_expense_pipeline", return_value=expected_visual
+    ) as mock_run:
+        assert (
+            lambda_handler({"mode": "visual", "year": 2025, "ai_visuals": True})
+            == expected_visual
+        )
+    mock_run.assert_called_once_with(
+        mode="visual",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year="2025",
+        enable_ai_images=True,
+    )
+
+    with pytest.raises(ValueError, match="Invalid 'mode'"):
+        lambda_handler({"mode": "report"})
+
+    with pytest.raises(ValueError, match="cannot be used when mode is 'analytics'"):
+        lambda_handler({"mode": "analytics", "pdf": "20251125-statements-8506-.pdf"})
+
+    with pytest.raises(ValueError, match="cannot be used when mode is 'visual'"):
+        lambda_handler({"mode": "visual", "pdf": "20251125-statements-8506-.pdf"})
+
+    with pytest.raises(ValueError, match="'year' must be a 4-digit year string"):
+        lambda_handler({"mode": "visual", "year": True})
+
+    with pytest.raises(ValueError, match="'enable_ai_images' must be a boolean"):
+        lambda_handler({"mode": "visual", "enable_ai_images": "true"})
+
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        lambda_handler({"mode": "analytics", "confidence_threshold": 1.5})
+
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        lambda_handler({"mode": "analytics", "confidence_threshold": True})
+
+    with pytest.raises(ValueError, match="'pdf' must be a non-empty string"):
+        lambda_handler({"pdf": "   "})
+
+
+def test_lambda_handler_main_cli_event_parsing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample_result = {"ok": True}
+
+    with patch("handlers.lambda_handler.lambda_handler", return_value=sample_result) as mock_lh:
+        assert lambda_main([]) == sample_result
+    mock_lh.assert_called_once_with({})
+    assert json.loads(capsys.readouterr().out) == sample_result
+
+    with patch("handlers.lambda_handler.lambda_handler", return_value=sample_result) as mock_lh:
+        lambda_main(["--event", '{"mode": "analytics", "confidence_threshold": 0.9}'])
+    mock_lh.assert_called_once_with({"mode": "analytics", "confidence_threshold": 0.9})
+    capsys.readouterr()
+
+    with patch("handlers.lambda_handler.lambda_handler", return_value=sample_result) as mock_lh:
+        lambda_main(['{"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"}'])
+    mock_lh.assert_called_once_with(
+        {"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"}
+    )
+    capsys.readouterr()
+
+    with patch("handlers.lambda_handler.lambda_handler", return_value=sample_result) as mock_lh:
+        lambda_main(["--mode", "visual", "--year", "2025", "--ai-visuals"])
+    mock_lh.assert_called_once_with(
+        {"mode": "visual", "year": "2025", "enable_ai_images": True}
+    )
+    capsys.readouterr()
+
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps({"mode": "pipeline"}), encoding="utf-8")
+    with patch("handlers.lambda_handler.lambda_handler", return_value=sample_result) as mock_lh:
+        lambda_main(
+            [
+                "--event-file",
+                str(event_file),
+                "--mode",
+                "analytics",
+                "--confidence-threshold",
+                "0.85",
+            ]
+        )
+    mock_lh.assert_called_once_with({"mode": "analytics", "confidence_threshold": 0.85})
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit):
+        lambda_main(["--event", "{not json"])
+
+    with pytest.raises(SystemExit):
+        lambda_main(["--event", "[]"])
+
+    with pytest.raises(SystemExit):
+        lambda_main(["--event", "{}", "--event-file", str(event_file)])
 
 
 def test_cloud_run_handler_direct_invocation() -> None:
@@ -106,7 +305,13 @@ def test_cloud_run_handler_direct_invocation() -> None:
         body, status = cloud_run_handler()
     assert status == 200
     assert body == expected
-    mock_run.assert_called_once_with(pdf_name=None)
+    mock_run.assert_called_once_with(
+        mode="pipeline",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
 
 
 @pytest.mark.parametrize(
@@ -126,20 +331,27 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
         assert resp.status_code == 200
         assert resp.get_json() == batch_result
 
-        # Empty body POST defaults to settings mode
         resp_empty = client.post("/")
         assert resp_empty.status_code == 200
         assert resp_empty.get_json() == batch_result
     assert mock_batch.call_count == 2
-    mock_batch.assert_called_with(pdf_name=None)
+    mock_batch.assert_called_with(
+        mode="pipeline",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
 
     single_result = {
-        "statement_id": "20251125",
+        "statement_id": "20251125-8506",
         "total_expense": 100.0,
         "transactions_count": 1,
     }
     with patch("expense_ai.pipeline.run_expense_pipeline", return_value=single_result) as mock_run:
-        resp_body = client.post("/", json={"pdf": "20251125-statements-8506-.pdf"})
+        resp_body = client.post(
+            "/", json={"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"}
+        )
         assert resp_body.status_code == 200
         assert resp_body.get_json() == single_result
 
@@ -148,23 +360,92 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
         assert resp_query.get_json() == single_result
 
     assert mock_run.call_count == 2
-    mock_run.assert_called_with(pdf_name="20251125-statements-8506-.pdf")
+    mock_run.assert_called_with(
+        mode="pipeline",
+        pdf_name="20251125-statements-8506-.pdf",
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
+
+    analytics_result = {"mode": "analytics", "total_transactions": 2}
+    with patch(
+        "expense_ai.pipeline.run_expense_pipeline", return_value=analytics_result
+    ) as mock_analytics:
+        resp_q = client.get("/?mode=analytics&confidence_threshold=0.85")
+        assert resp_q.status_code == 200
+        assert resp_q.get_json() == analytics_result
+
+        resp_b = client.post(
+            "/?mode=pipeline",
+            json={"mode": "analytics", "confidence_threshold": 0.9},
+        )
+        assert resp_b.status_code == 200
+        assert resp_b.get_json() == analytics_result
+
+    assert mock_analytics.call_args_list[0].kwargs == {
+        "mode": "analytics",
+        "pdf_name": None,
+        "confidence_threshold": 0.85,
+        "year": None,
+        "enable_ai_images": False,
+    }
+    assert mock_analytics.call_args_list[1].kwargs == {
+        "mode": "analytics",
+        "pdf_name": None,
+        "confidence_threshold": 0.9,
+        "year": None,
+        "enable_ai_images": False,
+    }
+
+    visual_result = {"mode": "visual", "focus_year": "2025"}
+    with patch(
+        "expense_ai.pipeline.run_expense_pipeline", return_value=visual_result
+    ) as mock_visual:
+        resp_vq = client.get("/?mode=visual&year=2025&enable_ai_images=true")
+        assert resp_vq.status_code == 200
+        assert resp_vq.get_json() == visual_result
+
+        resp_vb = client.post(
+            "/?mode=pipeline&enable_ai_images=false",
+            json={"mode": "visual", "year": 2024, "ai_visuals": True},
+        )
+        assert resp_vb.status_code == 200
+        assert resp_vb.get_json() == visual_result
+
+    assert mock_visual.call_args_list[0].kwargs == {
+        "mode": "visual",
+        "pdf_name": None,
+        "confidence_threshold": 0.80,
+        "year": "2025",
+        "enable_ai_images": True,
+    }
+    assert mock_visual.call_args_list[1].kwargs == {
+        "mode": "visual",
+        "pdf_name": None,
+        "confidence_threshold": 0.80,
+        "year": "2024",
+        "enable_ai_images": True,
+    }
 
     # Validation errors
-    resp_invalid_json = client.post("/", data="{not-json", content_type="application/json")
-    assert resp_invalid_json.status_code == 400
-
-    resp_non_object = client.post("/", json=["not-an-object"])
-    assert resp_non_object.status_code == 400
-
-    resp_blank_pdf = client.post("/", json={"pdf": "   "})
-    assert resp_blank_pdf.status_code == 400
-
-    resp_blank_query = client.get("/?pdf=")
-    assert resp_blank_query.status_code == 400
-
-    resp_method = client.delete("/")
-    assert resp_method.status_code == 405
+    assert client.post("/", data="{not-json", content_type="application/json").status_code == 400
+    assert client.post("/", json=["not-an-object"]).status_code == 400
+    assert client.post("/", json={"pdf": "   "}).status_code == 400
+    assert client.get("/?pdf=").status_code == 400
+    assert client.get("/?mode=invalid").status_code == 400
+    assert client.post("/", json={"mode": "invalid"}).status_code == 400
+    assert client.post("/", json={"mode": "analytics", "pdf": "stmt.pdf"}).status_code == 400
+    assert client.get("/?mode=analytics&pdf=stmt.pdf").status_code == 400
+    assert client.post("/", json={"mode": "visual", "pdf": "stmt.pdf"}).status_code == 400
+    assert client.get("/?mode=visual&year=25").status_code == 400
+    assert client.post("/", json={"mode": "visual", "year": True}).status_code == 400
+    assert client.post("/", json={"mode": "visual", "enable_ai_images": "yes"}).status_code == 400
+    assert client.get("/?mode=visual&enable_ai_images=maybe").status_code == 400
+    assert client.post("/", json={"mode": "analytics", "confidence_threshold": 1.2}).status_code == 400
+    assert client.post("/", json={"mode": "analytics", "confidence_threshold": True}).status_code == 400
+    assert client.get("/?mode=analytics&confidence_threshold=abc").status_code == 400
+    assert client.delete("/").status_code == 405
 
 
 def test_cloud_run_gcs_event_handler_filters_and_processes(tmp_path: Path) -> None:
@@ -176,12 +457,11 @@ def test_cloud_run_gcs_event_handler_filters_and_processes(tmp_path: Path) -> No
         base_dir=tmp_path,
     )
     single_result = {
-        "statement_id": "20251125",
+        "statement_id": "20251125-8506",
         "total_expense": 289.78,
         "transactions_count": 1,
     }
 
-    # Matching statement PDF under pdfs/ triggers pipeline
     pdf_event = SimpleNamespace(
         data={
             "bucket": "my-expense-gcs-bucket",
@@ -203,7 +483,6 @@ def test_cloud_run_gcs_event_handler_filters_and_processes(tmp_path: Path) -> No
         pdf_name="pdfs/20251125-statements-8506-.pdf",
     )
 
-    # Output artifacts & non-PDFs are ignored to prevent infinite trigger loops
     for ignored_name in (
         "transactions/20251125.json",
         "year_total/20251125.json",
@@ -223,7 +502,6 @@ def test_cloud_run_gcs_event_handler_filters_and_processes(tmp_path: Path) -> No
         assert res["reason"] == "not_statement_pdf"
         mock_run.assert_not_called()
 
-    # Different bucket is ignored
     other_bucket_event = SimpleNamespace(
         data={
             "bucket": "unrelated-bucket",
@@ -239,7 +517,6 @@ def test_cloud_run_gcs_event_handler_filters_and_processes(tmp_path: Path) -> No
     assert res["reason"] == "bucket_mismatch"
     mock_run.assert_not_called()
 
-    # Non-dict data raises ValueError
     with pytest.raises(ValueError, match="CloudEvent data must be a JSON object"):
         cloud_run_gcs_event_handler(SimpleNamespace(data="invalid"))
 
@@ -272,7 +549,7 @@ def test_cloud_run_gcs_event_handler_via_functions_framework(
         patch(
             "expense_ai.pipeline.run_expense_pipeline",
             return_value={
-                "statement_id": "20251125",
+                "statement_id": "20251125-8506",
                 "total_expense": 289.78,
                 "transactions_count": 1,
             },
@@ -297,3 +574,115 @@ def test_cloud_run_gcs_event_handler_via_functions_framework(
         settings=gcp_settings,
         pdf_name="pdfs/20251125-statements-8506-.pdf",
     )
+
+
+def test_cloud_run_handler_main_cli_event_parsing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample_result = {"ok": True}
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        body, status = cloud_run_main([])
+    assert status == 200
+    assert body == sample_result
+    assert json.loads(capsys.readouterr().out) == sample_result
+    mock_run.assert_called_once_with(
+        mode="pipeline",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        _, status = cloud_run_main(
+            ["--event", '{"mode": "analytics", "confidence_threshold": 0.9}']
+        )
+    assert status == 200
+    mock_run.assert_called_once_with(
+        mode="analytics",
+        pdf_name=None,
+        confidence_threshold=0.9,
+        year=None,
+        enable_ai_images=False,
+    )
+    capsys.readouterr()
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        _, status = cloud_run_main(
+            ['{"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"}']
+        )
+    assert status == 200
+    mock_run.assert_called_once_with(
+        mode="pipeline",
+        pdf_name="20251125-statements-8506-.pdf",
+        confidence_threshold=0.80,
+        year=None,
+        enable_ai_images=False,
+    )
+    capsys.readouterr()
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        _, status = cloud_run_main(
+            ["--mode", "visual", "--year", "2025", "--ai-visuals"]
+        )
+    assert status == 200
+    mock_run.assert_called_once_with(
+        mode="visual",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year="2025",
+        enable_ai_images=True,
+    )
+    capsys.readouterr()
+
+    event_file = tmp_path / "cloud_run_event.json"
+    event_file.write_text(json.dumps({"mode": "pipeline"}), encoding="utf-8")
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        _, status = cloud_run_main(
+            [
+                "--event-file",
+                str(event_file),
+                "--mode",
+                "analytics",
+                "--confidence-threshold",
+                "0.85",
+            ]
+        )
+    assert status == 200
+    mock_run.assert_called_once_with(
+        mode="analytics",
+        pdf_name=None,
+        confidence_threshold=0.85,
+        year=None,
+        enable_ai_images=False,
+    )
+    capsys.readouterr()
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        _, status = cloud_run_main(
+            ["--method", "GET", "--mode", "analytics", "--confidence-threshold", "0.85"]
+        )
+    assert status == 200
+    mock_run.assert_called_once_with(
+        mode="analytics",
+        pdf_name=None,
+        confidence_threshold=0.85,
+        year=None,
+        enable_ai_images=False,
+    )
+    capsys.readouterr()
+
+    err_body, err_status = cloud_run_main(["--event", '{"mode": "analytics", "pdf": "a.pdf"}'])
+    assert err_status == 400
+    assert "error" in err_body
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit):
+        cloud_run_main(["--event", "{not json"])
+
+    with pytest.raises(SystemExit):
+        cloud_run_main(["--event", "[]"])
+
+    with pytest.raises(SystemExit):
+        cloud_run_main(["--event", "{}", "--event-file", str(event_file)])

@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from expense_ai.config import Settings, get_settings
-from expense_ai.models import CategorizedTransaction
+from expense_ai.models import CategorizedTransaction, ClassifiedRecord
 from expense_ai.storage.base import StorageBackend
 from expense_ai.storage.local import serialize_transactions_csv
 
@@ -66,6 +66,7 @@ class GCSStorage(StorageBackend):
         self.bucket = bucket
         self.pdf_prefix = self.settings.pdf_dir.strip("/")
         self.transactions_prefix = self.settings.transactions_dir.strip("/")
+        self.audit_prefix = self.settings.audit_dir.strip("/")
         self.year_total_prefix = self.settings.year_total_dir.strip("/")
         self.tmp_dir = tmp_dir if tmp_dir is not None else Path(tempfile.gettempdir()) / "expense_ai"
         self.client = gcs_client or create_gcs_client(self.settings)
@@ -152,6 +153,12 @@ class GCSStorage(StorageBackend):
 
         raise FileNotFoundError(f"PDF blob not found in gs://{self.bucket}: {pdf_ref}")
 
+    def cleanup_local_pdf(self, local_path: Path) -> None:
+        resolved_tmp = self.tmp_dir.resolve()
+        resolved_path = local_path.resolve()
+        if resolved_path.is_relative_to(resolved_tmp):
+            resolved_path.unlink(missing_ok=True)
+
     def _put_text(
         self,
         blob_name: str,
@@ -165,20 +172,74 @@ class GCSStorage(StorageBackend):
     def save_transactions(
         self, statement_id: str, transactions: list[CategorizedTransaction]
     ) -> str:
-        payload = json.dumps([tx.model_dump() for tx in transactions], indent=4)
+        payload = json.dumps([tx.model_dump(mode="json") for tx in transactions], indent=4)
         blob_name = self._join_blob_name(self.transactions_prefix, f"{statement_id}.json")
         return self._put_text(
             blob_name, payload, content_type="application/json; charset=utf-8"
         )
 
-    def save_year_total(self, statement_id: str, transactions_sum: float) -> str:
-        payload = json.dumps({"year_total": transactions_sum}, indent=4)
+    def save_audit_records(self, statement_id: str, records: list[ClassifiedRecord]) -> str:
+        payload = json.dumps([rec.model_dump(mode="json") for rec in records], indent=4)
+        blob_name = self._join_blob_name(self.audit_prefix, f"{statement_id}.json")
+        return self._put_text(
+            blob_name, payload, content_type="application/json; charset=utf-8"
+        )
+
+    def save_statement_total(self, statement_id: str, transactions_sum: float) -> str:
+        payload = json.dumps(
+            {
+                "statement_id": statement_id,
+                "statement_total": transactions_sum,
+                "year_total": transactions_sum,
+            },
+            indent=4,
+        )
         blob_name = self._join_blob_name(self.year_total_prefix, f"{statement_id}.json")
         return self._put_text(
             blob_name, payload, content_type="application/json; charset=utf-8"
         )
 
-    def save_total_withdrawals_csv(self, transactions: list[CategorizedTransaction]) -> str:
+    def save_year_total(self, statement_id: str, transactions_sum: float) -> str:
+        return self.save_statement_total(statement_id, transactions_sum)
+
+    def save_total_withdrawals_csv(
+        self,
+        transactions: list[CategorizedTransaction],
+        *,
+        year: str | None = None,
+    ) -> str:
         csv_text = serialize_transactions_csv(transactions)
-        blob_name = self._join_blob_name(self.transactions_prefix, "total_withdrawals.csv")
+        filename = f"total_withdrawals_{year}.csv" if year else "total_withdrawals.csv"
+        blob_name = self._join_blob_name(self.transactions_prefix, filename)
         return self._put_text(blob_name, csv_text, content_type="text/csv; charset=utf-8")
+
+    def list_json_keys(self, directory: str) -> list[str]:
+        clean_prefix = directory.strip("/")
+        blob_prefix = f"{clean_prefix}/" if clean_prefix else None
+        blobs = self.client.list_blobs(self.bucket, prefix=blob_prefix)
+        keys: list[str] = []
+        for blob in blobs:
+            name = getattr(blob, "name", None)
+            if not isinstance(name, str):
+                continue
+            remainder = name[len(blob_prefix) :] if blob_prefix else name
+            if "/" not in remainder and remainder.lower().endswith(".json"):
+                keys.append(name)
+        keys.sort()
+        return keys
+
+    def read_text(self, key: str) -> str:
+        text: str = self.client.bucket(self.bucket).blob(key).download_as_text(encoding="utf-8")
+        return text
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        clean_key = key.lstrip("/")
+        raw = data if isinstance(data, bytes) else data.encode("utf-8")
+        blob = self.client.bucket(self.bucket).blob(clean_key)
+        blob.upload_from_string(raw, content_type=content_type)
+        return f"gs://{self.bucket}/{clean_key}"

@@ -4,12 +4,11 @@ import argparse
 import asyncio
 import json
 import logging
-from typing import Any
 import sys
 from pathlib import Path
 
 from expense_ai.analytics.store import run_readonly_sql
-from expense_ai.config import Settings, get_settings
+from expense_ai.config import get_settings
 from expense_ai.logging_config import configure_logging
 from expense_ai.pipeline import ExpensePipeline
 
@@ -56,12 +55,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--analyze",
         action="store_true",
-        help="Compute YoY, recurring/price-creep, review queue, forecast, and SQLite analytics DB (no API calls).",
+        help="Compute yearly summary, recurring series, review queue, forecast, and SQLite analytics DB (no API calls).",
     )
     parser.add_argument(
         "--query",
         default=None,
         help="Run a read-only SELECT/WITH SQL query against analytics/expenses.db and print JSON.",
+    )
+    parser.add_argument(
+        "--visualize",
+        action="store_true",
+        help="Generate pure-Python SVG charts, Wrapped/Persona cards, broadsheet, and offline HTML dashboard.",
+    )
+    parser.add_argument(
+        "--ai-visuals",
+        action="store_true",
+        help="Enable PII-free google-genai editorial backdrops for Wrapped/Persona cards (implies --visualize).",
+    )
+    parser.add_argument(
+        "--year",
+        default=None,
+        help="Optional focus year (YYYY) for visual reports.",
     )
     return parser
 
@@ -77,8 +91,6 @@ def main(argv: list[str] | None = None) -> None:
         overrides["run_env"] = args.run_env
     if args.cloud_provider:
         overrides["cloud_provider"] = args.cloud_provider
-    if args.storage:
-        overrides["storage_backend"] = args.storage
     settings = base_settings.model_copy(update=overrides) if overrides else base_settings
 
     configure_logging(args.log_level or settings.log_level)
@@ -119,19 +131,9 @@ def main(argv: list[str] | None = None) -> None:
                 info["tx_count"],
                 info["total"],
             )
-        for pair, delta in report["comparisons"].items():
-            logger.info(
-                "Comparison %s: %.2f -> %.2f (delta %.2f, %.2f%%)",
-                pair,
-                delta["prev_total"],
-                delta["curr_total"],
-                delta["delta_amount"],
-                delta["delta_pct"],
-            )
         logger.info(
-            "Recurring series: %d (%d step-change alerts) | Flagged for review: %d | Top-5 share: %.2f%%",
+            "Recurring series: %d | Flagged for review: %d | Top-5 share: %.2f%%",
             report["recurring_series_count"],
-            report["step_change_alerts"],
             report["flagged_for_review"],
             report["pareto_top5_share_pct"],
         )
@@ -140,6 +142,22 @@ def main(argv: list[str] | None = None) -> None:
         if any(drift.values()):
             logger.warning("Criteria enum drift detected: %s", drift)
         logger.info("SQLite database: %s", report["artifacts"]["database"])
+        if not args.query and not args.visualize and not args.ai_visuals:
+            return
+
+    if args.visualize or args.ai_visuals:
+        vis_report = pipeline.run_visuals(
+            year=args.year,
+            enable_ai_images=bool(args.ai_visuals),
+        )
+        logger.info(
+            "Visual reports complete for %s (%s) | AI backdrops used: %d",
+            vis_report["focus_year"],
+            vis_report["persona_title"],
+            vis_report["ai_backdrops_used"],
+        )
+        logger.info("Interactive dashboard: %s", vis_report["artifacts"]["dashboard"])
+        logger.info("Annual broadsheet: %s", vis_report["artifacts"]["annual_broadsheet"])
         if not args.query:
             return
 

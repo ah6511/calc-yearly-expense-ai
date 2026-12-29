@@ -1,20 +1,24 @@
-"""Unit tests for S3Storage pagination, temp cleanup, and artifact persistence."""
+"""Unit tests for S3Storage pagination, temp cleanup, artifact persistence, and cloud analytics."""
 
+import io
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+from expense_ai.analytics.runner import run_storage_analytics
 from expense_ai.config import Settings
 from expense_ai.models import CategorizedTransaction, ClassifiedRecord
 from expense_ai.storage.s3 import S3Storage
+from expense_ai.visuals.runner import run_storage_visuals
 
 
 def _make_s3_storage(tmp_path: Path) -> tuple[S3Storage, MagicMock]:
     settings = Settings(
         _env_file=None,
-        storage_backend="s3",
-        bucket_name="my-expense-bucket",
+        run_env="cloud",
+        cloud_provider="aws",
+        s3_bucket_name="my-expense-bucket",
         base_dir=tmp_path,
     )
     fake_client = MagicMock()
@@ -126,3 +130,116 @@ def test_s3_saves_audit_statement_total_and_yearly_csv(tmp_path: Path) -> None:
     assert puts["transactions/total_withdrawals_2025.csv"].splitlines()[0].startswith(
         "date,description,amount,category,iso_date,statement_id,direction,statement_section"
     )
+
+
+def test_s3_run_storage_analytics_end_to_end(tmp_path: Path) -> None:
+    storage, fake_client = _make_s3_storage(tmp_path)
+    objects: dict[str, bytes] = {
+        "transactions/20250124-8506.json": json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "iso_date": "2025-01-10",
+                    "statement_id": "20250124-8506",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "category": "utility expense",
+                }
+            ]
+        ).encode("utf-8"),
+        "transactions/nested/skip.json": b"[]",
+    }
+
+    def _list_objects_v2(**kwargs: Any) -> dict[str, Any]:
+        prefix = kwargs.get("Prefix", "")
+        return {
+            "Contents": [{"Key": k} for k in sorted(objects) if k.startswith(prefix)],
+            "IsTruncated": False,
+        }
+
+    def _get_object(**kwargs: Any) -> dict[str, Any]:
+        return {"Body": io.BytesIO(objects[kwargs["Key"]])}
+
+    uploaded: dict[str, tuple[bytes, str]] = {}
+
+    def _put_object(**kwargs: Any) -> dict[str, Any]:
+        uploaded[kwargs["Key"]] = (kwargs["Body"], kwargs.get("ContentType", ""))
+        return {}
+
+    fake_client.list_objects_v2.side_effect = _list_objects_v2
+    fake_client.get_object.side_effect = _get_object
+    fake_client.put_object.side_effect = _put_object
+
+    assert storage.list_json_keys("transactions") == ["transactions/20250124-8506.json"]
+
+    with (
+        patch(
+            "expense_ai.analytics.runner.load_exclusion_criteria",
+            return_value={"other": "keep"},
+        ),
+        patch(
+            "expense_ai.analytics.runner.load_category_criteria",
+            return_value={"utility expense": "u", "other": "o"},
+        ),
+    ):
+        report = run_storage_analytics(storage, storage.settings)
+    assert report["mode"] == "analytics"
+    assert report["storage_backend"] == "s3"
+    assert report["total_transactions"] == 1
+    for key in (
+        "analytics/merchants.json",
+        "analytics/yearly_summary.json",
+        "analytics/recurring_series.json",
+        "analytics/needs_review.json",
+        "analytics/forecast.json",
+        "analytics/expenses.db",
+    ):
+        assert key in uploaded, f"Missing {key} in S3 bucket"
+    assert uploaded["analytics/expenses.db"][1] == "application/x-sqlite3"
+    assert uploaded["analytics/expenses.db"][0].startswith(b"SQLite format 3")
+
+
+def test_s3_run_storage_visuals_end_to_end(tmp_path: Path) -> None:
+    storage, fake_client = _make_s3_storage(tmp_path)
+    objects: dict[str, bytes] = {
+        "transactions/20250124-8506.json": json.dumps(
+            [
+                {
+                    "date": "01/10",
+                    "iso_date": "2025-01-10",
+                    "statement_id": "20250124-8506",
+                    "description": "City Utility PPD ID: 123456",
+                    "amount": 150.0,
+                    "category": "utility expense",
+                }
+            ]
+        ).encode("utf-8"),
+    }
+
+    fake_client.list_objects_v2.side_effect = lambda **kw: {
+        "Contents": [{"Key": k} for k in sorted(objects) if k.startswith(kw.get("Prefix", ""))],
+        "IsTruncated": False,
+    }
+    fake_client.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(objects[kw["Key"]])}
+    uploaded: dict[str, tuple[bytes, str]] = {}
+    fake_client.put_object.side_effect = lambda **kw: (
+        uploaded.__setitem__(kw["Key"], (kw["Body"], kw.get("ContentType", ""))) or {}
+    )
+
+    report = run_storage_visuals(storage, storage.settings, year="2025")
+    assert report["mode"] == "visual"
+    assert report["storage_backend"] == "s3"
+    assert report["focus_year"] == "2025"
+    for key, expected_ct in (
+        ("reports/cashflow_sankey.svg", "image/svg+xml"),
+        ("reports/calendar_heatmap.svg", "image/svg+xml"),
+        ("reports/category_monthly.svg", "image/svg+xml"),
+        ("reports/category_treemap.svg", "image/svg+xml"),
+        ("reports/monthly_forecast.svg", "image/svg+xml"),
+        ("reports/expense_wrapped_2025.svg", "image/svg+xml"),
+        ("reports/persona_badge_2025.svg", "image/svg+xml"),
+        ("reports/annual_broadsheet_2025.html", "text/html"),
+        ("reports/dashboard.html", "text/html"),
+    ):
+        assert key in uploaded, f"Missing {key} in S3 bucket"
+        assert uploaded[key][1] == expected_ct

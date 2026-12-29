@@ -7,10 +7,10 @@ import re
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from expense_ai.analytics.loader import select_canonical_statement_files
-from expense_ai.analytics.runner import run_local_analytics
+from expense_ai.analytics.runner import run_storage_analytics
 from expense_ai.classification import (
     RuleCachedClassifier,
     TransactionClassifier,
@@ -31,16 +31,17 @@ from expense_ai.models import (
     TransactionDirection,
     Transactions,
     resolve_iso_date,
+    resolve_reporting_year,
     transaction_sort_key,
 )
 from expense_ai.pdf import extract_text_from_pdf, redact_account_ids
 from expense_ai.prompts import load_prompt
 from expense_ai.storage import LocalStorage, StorageBackend, create_storage
+from expense_ai.visuals.runner import run_storage_visuals
 
 logger = logging.getLogger(__name__)
 
 _EIGHT_DIGIT_DATE_RE = re.compile(r"\d{8}")
-_FOUR_DIGIT_YEAR_RE = re.compile(r"\d{4}")
 _GENERIC_STATEMENT_LABELS = {"statement", "statements"}
 _DEPOSITS_PROMPT_ADDENDUM = (
     "\n\nAdditional rule:\n"
@@ -69,11 +70,8 @@ def parse_statement_id(pdf_path: str | Path) -> str:
 
 
 def _calendar_year_for_transaction(tx: CategorizedTransaction) -> str | None:
-    """Return 4-digit calendar year for a transaction if resolvable."""
-    candidate = (tx.iso_date or tx.statement_id or "")[:4]
-    if _FOUR_DIGIT_YEAR_RE.fullmatch(candidate):
-        return candidate
-    return None
+    """Return 4-digit reporting year, preferring statement year to keep rollover rows together."""
+    return resolve_reporting_year(tx.statement_id, tx.iso_date)
 
 
 def _build_classified_outputs(
@@ -439,26 +437,88 @@ class ExpensePipeline:
         return rebuild_local_summaries(self.storage)
 
     def run_analytics(self, *, confidence_threshold: float = 0.80) -> dict[str, Any]:
-        """Compute analytics artifacts and materialize the local SQLite store."""
-        if not isinstance(self.storage, LocalStorage):
-            raise NotImplementedError(
-                "Analytics generation is currently supported only for LocalStorage."
-            )
-        return run_local_analytics(
-            self.storage, confidence_threshold=confidence_threshold
+        """Compute analytics artifacts and materialize the SQLite store on the active storage."""
+        return run_storage_analytics(
+            self.storage, self.settings, confidence_threshold=confidence_threshold
         )
+
+    def run_visuals(
+        self,
+        *,
+        year: str | None = None,
+        enable_ai_images: bool = False,
+        confidence_threshold: float = 0.80,
+    ) -> dict[str, Any]:
+        """Generate SVG charts, Wrapped/Persona cards, broadsheet, and HTML dashboard."""
+        return run_storage_visuals(
+            self.storage,
+            self.settings,
+            year=year,
+            enable_ai_images=enable_ai_images,
+            confidence_threshold=confidence_threshold,
+        )
+
+
+PipelineMode = Literal["pipeline", "analytics", "visual"]
+VALID_PIPELINE_MODES: tuple[str, ...] = ("pipeline", "analytics", "visual")
+_FOUR_DIGIT_YEAR_PATTERN = re.compile(r"^\d{4}$")
 
 
 def run_expense_pipeline(
     *,
     settings: Settings | None = None,
+    mode: PipelineMode | str = "pipeline",
     pdf_name: str | None = None,
+    confidence_threshold: float = 0.80,
+    year: str | None = None,
+    enable_ai_images: bool = False,
     pipeline: ExpensePipeline | None = None,
 ) -> dict[str, Any]:
-    """Run ExpensePipeline in single-file or full-year batch mode and return a summary dict."""
+    """Run ExpensePipeline in `pipeline`, `analytics`, or `visual` mode and return a summary dict."""
+    if not isinstance(mode, str):
+        raise ValueError(
+            f"Invalid mode {mode!r}. Expected one of: {', '.join(VALID_PIPELINE_MODES)}."
+        )
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in VALID_PIPELINE_MODES:
+        raise ValueError(
+            f"Invalid mode {mode!r}. Expected one of: {', '.join(VALID_PIPELINE_MODES)}."
+        )
+
+    if (
+        isinstance(confidence_threshold, bool)
+        or not isinstance(confidence_threshold, int | float)
+        or not (0.0 <= float(confidence_threshold) <= 1.0)
+    ):
+        raise ValueError("'confidence_threshold' must be a number between 0.0 and 1.0.")
+    threshold = float(confidence_threshold)
+
+    normalized_year: str | None = None
+    if year is not None:
+        if not isinstance(year, str) or not _FOUR_DIGIT_YEAR_PATTERN.fullmatch(year.strip()):
+            raise ValueError("'year' must be a 4-digit year string (e.g. '2025').")
+        normalized_year = year.strip()
+
+    if not isinstance(enable_ai_images, bool):
+        raise ValueError("'enable_ai_images' must be a boolean.")
+
     cfg = settings or get_settings()
     configure_logging(cfg.log_level)
     active_pipeline = pipeline or ExpensePipeline(settings=cfg)
+
+    if normalized_mode == "analytics":
+        if pdf_name:
+            raise ValueError("'pdf_name' cannot be used when mode is 'analytics'.")
+        return active_pipeline.run_analytics(confidence_threshold=threshold)
+
+    if normalized_mode == "visual":
+        if pdf_name:
+            raise ValueError("'pdf_name' cannot be used when mode is 'visual'.")
+        return active_pipeline.run_visuals(
+            year=normalized_year,
+            enable_ai_images=enable_ai_images,
+            confidence_threshold=threshold,
+        )
 
     target_pdf = pdf_name or (cfg.single_file_mode_pdf_name if cfg.single_file_mode else None)
     if target_pdf:

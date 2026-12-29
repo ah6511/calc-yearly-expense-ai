@@ -1,4 +1,4 @@
-"""Analytics insights: YoY comparison, recurring/price-creep, review queue, and forecast."""
+"""Analytics insights: yearly summary, recurring bills, review queue, and forecast."""
 
 import datetime
 import re
@@ -16,6 +16,9 @@ from expense_ai.models import (
     CategorizedTransaction,
     ClassifiedRecord,
     ExclusionReason,
+    ExpenseCategory,
+    resolve_reporting_month,
+    resolve_reporting_year,
 )
 
 _FOUR_DIGIT_YEAR_RE = re.compile(r"^\d{4}$")
@@ -28,23 +31,18 @@ _INFLOW_REASONS = {
 _EMBEDDED_529_RE = re.compile(r"(?:\d+529\d*|\d*529\d+)")
 _STANDALONE_529_RE = re.compile(r"(?<!\d)529(?!\d)")
 
-_CADENCE_SPECS: tuple[tuple[str, int, int, int], ...] = (
-    ("monthly", 20, 42, 30),
-    ("quarterly", 75, 110, 91),
-    ("biannual", 155, 210, 182),
-    ("annual", 330, 400, 365),
-)
+_FORCED_IRREGULAR_CATEGORIES = {
+    ExpenseCategory.WITHDRAWAL.value,
+    ExpenseCategory.ZELLE_PAYMENT.value,
+    ExpenseCategory.OTHER.value,
+}
 
 
 class RecurringSeries(BaseModel):
-    """Detected recurring bill/merchant cadence and price-creep metrics."""
+    """Detected recurring category cadence and cycle metrics."""
 
-    merchant_key: str
-    merchant_display: str
     category: str
-    payment_rail: str
     cadence: str
-    pattern_type: str
     baseline_amount: float
     latest_amount: float
     pct_change: float
@@ -76,8 +74,7 @@ class ReviewItem(BaseModel):
 
 
 def _tx_year(tx: CategorizedTransaction | ClassifiedRecord) -> str | None:
-    candidate = (tx.iso_date or tx.statement_id or "")[:4]
-    return candidate if _FOUR_DIGIT_YEAR_RE.fullmatch(candidate) else None
+    return resolve_reporting_year(tx.statement_id, tx.iso_date)
 
 
 def _parse_iso_date(value: str | None) -> datetime.date | None:
@@ -100,13 +97,13 @@ def _add_months(year: int, month: int, offset: int) -> tuple[int, int]:
     return total // 12, (total % 12) + 1
 
 
-def compute_yoy_summary(
+def compute_yearly_summary(
     transactions: list[CategorizedTransaction],
     audit_records: list[ClassifiedRecord] | None = None,
     *,
     aliases: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Compute per-year totals, category/monthly breakdowns, YoY deltas, and audit summary."""
+    """Compute per-year totals, category/monthly breakdowns, and audit summary."""
     by_year_txs: dict[str, list[CategorizedTransaction]] = defaultdict(list)
     for tx in transactions:
         year = _tx_year(tx)
@@ -118,6 +115,9 @@ def compute_yoy_summary(
         year_txs = by_year_txs[year]
         monthly: dict[str, float] = {f"{m:02d}": 0.0 for m in range(1, 13)}
         categories: dict[str, float] = defaultdict(float)
+        category_monthly: dict[str, dict[str, float]] = defaultdict(
+            lambda: {f"{m:02d}": 0.0 for m in range(1, 13)}
+        )
         category_counts: Counter[str] = Counter()
         merchants: dict[str, float] = defaultdict(float)
         merchant_displays: dict[str, str] = {}
@@ -125,10 +125,10 @@ def compute_yoy_summary(
         for tx in year_txs:
             categories[tx.category] += tx.amount
             category_counts[tx.category] += 1
-            if tx.iso_date and len(tx.iso_date) >= 7:
-                month_key = tx.iso_date[5:7]
-                if month_key in monthly:
-                    monthly[month_key] += tx.amount
+            month_key = resolve_reporting_month(tx.statement_id, tx.iso_date)
+            if month_key is not None and month_key in monthly:
+                monthly[month_key] += tx.amount
+                category_monthly[tx.category][month_key] += tx.amount
             norm = normalize_merchant(
                 tx.description,
                 statement_section=tx.statement_section,
@@ -158,80 +158,25 @@ def compute_yoy_summary(
                 for cat, val in sorted(categories.items(), key=lambda kv: (-kv[1], kv[0]))
             },
             "merchants": {k: round(v, 2) for k, v in merchants.items()},
+            "category_monthly": {
+                cat: {m: round(val, 2) for m, val in m_map.items()}
+                for cat, m_map in category_monthly.items()
+            },
             "top_merchants": top_merchants,
         }
 
-    comparisons: dict[str, dict[str, Any]] = {}
-    sorted_years = sorted(years_data)
-    for prev_year, curr_year in zip(sorted_years, sorted_years[1:], strict=False):
-        prev_info = years_data[prev_year]
-        curr_info = years_data[curr_year]
-        prev_total = float(prev_info["total"])
-        curr_total = float(curr_info["total"])
-
-        all_cats = sorted(set(prev_info["categories"]) | set(curr_info["categories"]))
-        cat_deltas: dict[str, dict[str, Any]] = {}
-        for cat in all_cats:
-            p_amt = float(prev_info["categories"].get(cat, {}).get("total", 0.0))
-            c_amt = float(curr_info["categories"].get(cat, {}).get("total", 0.0))
-            cat_deltas[cat] = {
-                prev_year: round(p_amt, 2),
-                curr_year: round(c_amt, 2),
-                "delta_amount": round(c_amt - p_amt, 2),
-                "delta_pct": _pct_change(p_amt, c_amt),
-            }
-
-        month_deltas: dict[str, dict[str, Any]] = {}
-        for m in (f"{idx:02d}" for idx in range(1, 13)):
-            p_amt = float(prev_info["monthly"][m])
-            c_amt = float(curr_info["monthly"][m])
-            month_deltas[m] = {
-                prev_year: round(p_amt, 2),
-                curr_year: round(c_amt, 2),
-                "delta_amount": round(c_amt - p_amt, 2),
-                "delta_pct": _pct_change(p_amt, c_amt),
-            }
-
-        all_merchants = set(prev_info["merchants"]) | set(curr_info["merchants"])
-        merchant_movers = []
-        for m_key in all_merchants:
-            p_amt = float(prev_info["merchants"].get(m_key, 0.0))
-            c_amt = float(curr_info["merchants"].get(m_key, 0.0))
-            delta = round(c_amt - p_amt, 2)
-            if delta != 0.0:
-                merchant_movers.append(
-                    {
-                        "merchant_key": m_key,
-                        "merchant_display": (aliases or {}).get(m_key, m_key.replace("_", " ").title()),
-                        prev_year: round(p_amt, 2),
-                        curr_year: round(c_amt, 2),
-                        "delta_amount": delta,
-                        "delta_pct": _pct_change(p_amt, c_amt),
-                    }
-                )
-        merchant_movers.sort(key=lambda item: (-abs(float(item["delta_amount"])), str(item["merchant_key"])))
-
-        comparisons[f"{prev_year}_vs_{curr_year}"] = {
-            "prev_year": prev_year,
-            "curr_year": curr_year,
-            "prev_total": round(prev_total, 2),
-            "curr_total": round(curr_total, 2),
-            "delta_amount": round(curr_total - prev_total, 2),
-            "delta_pct": _pct_change(prev_total, curr_total),
-            "by_category": cat_deltas,
-            "by_month": month_deltas,
-            "top_merchant_movers": merchant_movers[:15],
-        }
-
-    # Remove internal full merchant map from output years payload to stay concise.
+    # Remove internal full merchant/category_monthly maps from output years payload.
     clean_years = {
-        year: {k: v for k, v in info.items() if k != "merchants"}
+        year: {k: v for k, v in info.items() if k not in {"merchants", "category_monthly"}}
         for year, info in years_data.items()
+    }
+    clean_cat_monthly = {
+        year: info["category_monthly"] for year, info in years_data.items()
     }
 
     result: dict[str, Any] = {
         "years": clean_years,
-        "comparisons": comparisons,
+        "category_monthly": clean_cat_monthly,
     }
 
     if audit_records:
@@ -272,10 +217,18 @@ def compute_yoy_summary(
     return result
 
 
-def _classify_cadence(median_gap_days: float) -> tuple[str, int | None]:
-    for cadence, low, high, expected in _CADENCE_SPECS:
-        if low <= median_gap_days <= high:
-            return cadence, expected
+def _classify_cadence(
+    txs_per_year: float,
+    months_per_year: float,
+) -> tuple[str, int | None]:
+    if txs_per_year >= 12 and months_per_year >= 10:
+        return "monthly", 30
+    if txs_per_year >= 4 and months_per_year >= 3:
+        return "quarterly", 91
+    if txs_per_year == 2 and months_per_year >= 2:
+        return "biannual", 182
+    if txs_per_year == 1:
+        return "annual", 365
     return "irregular", None
 
 
@@ -284,98 +237,88 @@ def detect_recurring_series(
     *,
     aliases: dict[str, str] | None = None,
 ) -> list[RecurringSeries]:
-    """Detect recurring merchant series, cadences, step-change price creep, and cycle anomalies."""
-    grouped: dict[str, list[tuple[datetime.date, CategorizedTransaction, str, str]]] = defaultdict(list)
+    """Detect recurring category series, cadences, and cycle anomalies."""
+    grouped: dict[str, list[tuple[datetime.date, CategorizedTransaction]]] = defaultdict(list)
 
     for tx in transactions:
         parsed_date = _parse_iso_date(tx.iso_date)
         if parsed_date is None:
             continue
-        norm = normalize_merchant(
-            tx.description,
-            statement_section=tx.statement_section,
-            aliases=aliases,
-        )
-        grouped[norm.merchant_key].append((parsed_date, tx, norm.merchant_display, norm.payment_rail.value))
+        grouped[tx.category].append((parsed_date, tx))
 
     series_list: list[RecurringSeries] = []
-    for merchant_key, entries in grouped.items():
-        if len(entries) < 2:
+    for category, entries in grouped.items():
+        if len(entries) < 2 and category in _FORCED_IRREGULAR_CATEGORIES:
             continue
         entries.sort(key=lambda item: (item[0], item[1].amount))
-        distinct_months = {(d.year, d.month) for d, _, _, _ in entries}
-        distinct_stmts = {tx.statement_id for _, tx, _, _ in entries if tx.statement_id}
-        if len(distinct_months) < 2 and len(distinct_stmts) < 2:
-            continue
+        by_ym: dict[str, list[tuple[datetime.date, CategorizedTransaction]]] = defaultdict(list)
+        year_tx_counts: Counter[str] = Counter()
+        for d, tx in entries:
+            by_ym[f"{d.year:04d}-{d.month:02d}"].append((d, tx))
+            rep_year = resolve_reporting_year(tx.statement_id, tx.iso_date) or str(d.year)
+            year_tx_counts[rep_year] += 1
 
-        dates = [d for d, _, _, _ in entries]
-        amounts = [tx.amount for _, tx, _, _ in entries]
+        sorted_yms = sorted(by_ym)
+        bucket_dates = [
+            datetime.date.fromordinal(round(statistics.median(d.toordinal() for d, _ in by_ym[ym])))
+            for ym in sorted_yms
+        ]
+        bucket_amounts = [sum(tx.amount for _, tx in by_ym[ym]) for ym in sorted_yms]
         gaps = [
             (curr - prev).days
-            for prev, curr in zip(dates, dates[1:], strict=False)
+            for prev, curr in zip(bucket_dates, bucket_dates[1:], strict=False)
             if (curr - prev).days > 0
         ]
-        if not gaps:
-            continue
 
-        median_gap = float(statistics.median(gaps))
-        cadence, expected_days = _classify_cadence(median_gap)
-
-        overall_median = float(statistics.median(amounts))
-        split_idx = max(1, len(amounts) // 2)
-        baseline_amount = round(float(statistics.median(amounts[:split_idx])), 2)
-        if len(amounts) == 2:
-            latest_window = amounts[-1:]
+        if len(bucket_amounts) == 1:
+            baseline_amount = round(bucket_amounts[0], 2)
+            latest_amount = baseline_amount
         else:
-            tail_len = min(3, max(1, len(amounts) // 2))
-            latest_window = amounts[-tail_len:]
-        latest_amount = round(float(statistics.median(latest_window)), 2)
+            split_idx = max(1, len(bucket_amounts) // 2)
+            baseline_amount = round(float(statistics.median(bucket_amounts[:split_idx])), 2)
+            if len(bucket_amounts) == 2:
+                latest_window = bucket_amounts[-1:]
+            else:
+                tail_len = min(3, max(1, len(bucket_amounts) // 2))
+                latest_window = bucket_amounts[-tail_len:]
+            latest_amount = round(float(statistics.median(latest_window)), 2)
         pct_change = _pct_change(baseline_amount, latest_amount)
 
-        if cadence == "irregular":
-            pattern_type = "irregular"
-        elif overall_median > 0 and all(abs(a - overall_median) <= 0.02 * overall_median for a in amounts):
-            pattern_type = "fixed_recurring"
+        if category in _FORCED_IRREGULAR_CATEGORIES:
+            cadence = "irregular"
+            expected_days: int | None = None
         else:
-            recent_pair = amounts[-2:]
-            internal_spread_ok = (
-                latest_amount > 0
-                and all(abs(a - latest_amount) <= 0.15 * latest_amount for a in recent_pair)
-            )
-            direction_consistent = (
-                len(recent_pair) >= 2
-                and (
-                    all(a > baseline_amount * 1.10 for a in recent_pair)
-                    or all(a < baseline_amount * 0.90 for a in recent_pair)
-                )
-            )
-            if abs(pct_change) >= 15.0 and (internal_spread_ok or direction_consistent):
-                pattern_type = "step_change"
-            else:
-                pattern_type = "variable_recurring"
+            txs_per_year = float(statistics.median(year_tx_counts.values()))
+            months_per_year = len(sorted_yms) / max(len(year_tx_counts), 1)
+            cadence, expected_days = _classify_cadence(txs_per_year, months_per_year)
 
         duplicate_cycles: list[str] = []
         missed_cycles = 0
         if cadence != "irregular" and expected_days is not None:
-            month_counts = Counter(f"{d.year:04d}-{d.month:02d}" for d in dates)
-            duplicate_cycles = sorted(m for m, cnt in month_counts.items() if cnt > 1)
+            merchant_month_counts: Counter[tuple[str, str]] = Counter()
+            for ym in sorted_yms:
+                for _, tx in by_ym[ym]:
+                    norm = normalize_merchant(
+                        tx.description,
+                        statement_section=tx.statement_section,
+                        aliases=aliases,
+                    )
+                    merchant_month_counts[(ym, norm.merchant_key)] += 1
+            duplicate_cycles = sorted(
+                {ym for (ym, _), cnt in merchant_month_counts.items() if cnt > 1}
+            )
             for gap in gaps:
                 if gap > 1.75 * expected_days:
                     missed_cycles += max(1, round(gap / expected_days) - 1)
 
-        cat_counts = Counter(tx.category for _, tx, _, _ in entries)
-        rail_counts = Counter(r for _, _, _, r in entries)
+        dates = [d for d, _ in entries]
         day_median = round(float(statistics.median([d.day for d in dates])))
         observed_months = sorted({d.month for d in dates})
 
         series_list.append(
             RecurringSeries(
-                merchant_key=merchant_key,
-                merchant_display=entries[0][2],
-                category=cat_counts.most_common(1)[0][0],
-                payment_rail=rail_counts.most_common(1)[0][0],
+                category=category,
                 cadence=cadence,
-                pattern_type=pattern_type,
                 baseline_amount=baseline_amount,
                 latest_amount=latest_amount,
                 pct_change=pct_change,
@@ -389,13 +332,12 @@ def detect_recurring_series(
             )
         )
 
-    pattern_rank = {"step_change": 0, "variable_recurring": 1, "fixed_recurring": 2, "irregular": 3}
+    cadence_rank = {"monthly": 0, "quarterly": 1, "biannual": 2, "annual": 3, "irregular": 4}
     series_list.sort(
         key=lambda s: (
-            pattern_rank.get(s.pattern_type, 9),
-            -abs(s.pct_change),
+            cadence_rank.get(s.cadence, 9),
             -s.latest_amount,
-            s.merchant_key,
+            s.category,
         )
     )
     return series_list
@@ -641,8 +583,9 @@ def build_rolling_forecast(
     aliases: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project upcoming monthly bills and spending bands from recurring series and seasonality."""
+    del aliases
     active_recurring = [s for s in recurring_series if s.cadence != "irregular"]
-    recurring_keys = {s.merchant_key for s in active_recurring}
+    recurring_categories = {s.category for s in active_recurring}
 
     # Historical monthly non-recurring totals grouped by YYYY-MM and calendar month 1..12.
     non_rec_by_ym: dict[str, float] = defaultdict(float)
@@ -656,12 +599,7 @@ def build_rolling_forecast(
         ym = f"{parsed.year:04d}-{parsed.month:02d}"
         observed_yms.add(ym)
         actual_by_ym[ym] += tx.amount
-        norm = normalize_merchant(
-            tx.description,
-            statement_section=tx.statement_section,
-            aliases=aliases,
-        )
-        if norm.merchant_key not in recurring_keys:
+        if tx.category not in recurring_categories:
             non_rec_by_ym[ym] += tx.amount
 
     # Populate zero non-recurring months that were observed in the dataset.
@@ -684,15 +622,13 @@ def build_rolling_forecast(
                 total += s.latest_amount
                 scheduled.append(
                     {
-                        "merchant_key": s.merchant_key,
-                        "merchant_display": s.merchant_display,
                         "category": s.category,
                         "cadence": s.cadence,
                         "expected_amount": round(s.latest_amount, 2),
                         "typical_day_of_month": s.typical_day_of_month,
                     }
                 )
-        scheduled.sort(key=lambda item: (-float(item["expected_amount"]), str(item["merchant_key"])))
+        scheduled.sort(key=lambda item: (-float(item["expected_amount"]), str(item["category"])))
         return round(total, 2), scheduled
 
     def _variable_band(cal_month: int) -> tuple[float, float, float]:
@@ -727,7 +663,7 @@ def build_rolling_forecast(
                 "expected_total": round(fixed_total + var_med, 2),
                 "expected_min": round(fixed_total + var_min, 2),
                 "expected_max": round(fixed_total + var_max, 2),
-                "scheduled_merchants": scheduled,
+                "scheduled_categories": scheduled,
             }
         )
 

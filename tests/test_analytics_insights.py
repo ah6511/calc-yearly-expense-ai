@@ -1,11 +1,11 @@
-"""Unit tests for canonical file selection, YoY, recurring/price-creep, review queue, and forecast."""
+"""Unit tests for canonical file selection, yearly summary, recurring bills, review queue, and forecast."""
 
 from pathlib import Path
 
 from expense_ai.analytics.insights import (
     build_review_queue,
     build_rolling_forecast,
-    compute_yoy_summary,
+    compute_yearly_summary,
     detect_recurring_series,
 )
 from expense_ai.analytics.loader import select_canonical_statement_files
@@ -31,7 +31,7 @@ def test_select_canonical_statement_files_deduplicates_legacy_bare_dates(
     ]
 
 
-def test_compute_yoy_summary_and_audit_cash_flow() -> None:
+def test_compute_yearly_summary_and_audit_cash_flow() -> None:
     txs = [
         CategorizedTransaction(
             date="01/10",
@@ -73,22 +73,23 @@ def test_compute_yoy_summary_and_audit_cash_flow() -> None:
         ),
     ]
 
-    summary = compute_yoy_summary(txs, audit_records=audit)
-    comp = summary["comparisons"]["2024_vs_2025"]
-    assert comp["prev_total"] == 10.0
-    assert comp["curr_total"] == 40.0
-    assert comp["delta_amount"] == 30.0
-    assert comp["delta_pct"] == 300.0
-    assert comp["by_category"]["communication expense"]["delta_pct"] == 300.0
+    summary = compute_yearly_summary(txs, audit_records=audit)
+    assert "comparisons" not in summary
+    assert summary["years"]["2024"]["tx_count"] == 1
+    assert summary["years"]["2024"]["total"] == 10.0
+    assert summary["years"]["2025"]["tx_count"] == 1
+    assert summary["years"]["2025"]["total"] == 40.0
+    assert summary["years"]["2025"]["categories"]["communication expense"]["total"] == 40.0
+    assert summary["category_monthly"]["2025"]["communication expense"]["01"] == 40.0
     assert summary["audit_summary"]["inflow_total"] == 1000.0
     assert summary["audit_summary"]["net_cash_flow"] == 960.0
     assert summary["audit_summary"]["implied_savings_rate_pct"] == 96.0
 
 
-def test_detect_recurring_series_identifies_fixed_quarterly_and_step_change() -> None:
+def test_detect_recurring_series_identifies_cadences_and_cycle_anomalies() -> None:
     txs: list[CategorizedTransaction] = []
-    # Fixed monthly mortgage
-    for month in range(1, 7):
+    # Monthly mortgage (12 txs across 12 months)
+    for month in range(1, 13):
         txs.append(
             CategorizedTransaction(
                 date=f"{month:02d}/08",
@@ -99,60 +100,172 @@ def test_detect_recurring_series_identifies_fixed_quarterly_and_step_change() ->
                 category="mortgage expense",
             )
         )
-    # Quarterly HOA
-    for month in (1, 4, 7, 10):
+    # Quarterly HOA split across two different bank descriptors (Jan + Apr/Jul/Oct)
+    for iso, desc in (
+        ("2025-01-06", "Stillwater Hoa Dues"),
+        ("2025-04-07", "Stillwater Homeo Funding"),
+        ("2025-07-01", "Stillwater Homeo Funding"),
+        ("2025-10-01", "Stillwater Homeo Funding"),
+    ):
         txs.append(
             CategorizedTransaction(
-                date=f"{month:02d}/05",
-                iso_date=f"2025-{month:02d}-05",
-                statement_id=f"2025{month:02d}24-8506",
-                description="HOA Payment PPD ID: 20000001",
+                date=f"{iso[5:7]}/{iso[8:10]}",
+                iso_date=iso,
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
+                description=desc,
                 amount=325.00,
                 category="hoa expense",
             )
         )
-    # Telecom price creep step-change: $10 -> $44.54
-    for month, amt in ((1, 10.0), (2, 10.0), (3, 10.0), (4, 10.0), (5, 44.54), (6, 44.54)):
+    # Communication bill: 12 txs across 11 calendar months (skip Jul, 2 in Jan), $10 -> $44.54
+    for iso, amt in (
+        ("2025-01-05", 10.0),
+        ("2025-01-25", 10.0),
+        ("2025-02-15", 10.0),
+        ("2025-03-15", 10.0),
+        ("2025-04-15", 10.0),
+        ("2025-05-15", 10.0),
+        ("2025-06-15", 10.0),
+        ("2025-08-15", 10.0),
+        ("2025-09-15", 10.0),
+        ("2025-10-15", 44.54),
+        ("2025-11-15", 44.54),
+        ("2025-12-15", 44.54),
+    ):
         txs.append(
             CategorizedTransaction(
-                date=f"{month:02d}/15",
-                iso_date=f"2025-{month:02d}-15",
-                statement_id=f"2025{month:02d}24-8506",
+                date=f"{iso[5:7]}/{iso[8:10]}",
+                iso_date=iso,
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
                 description="Telecom ISP Web ID: 30000001",
                 amount=amt,
                 category="communication expense",
             )
         )
-    # Duplicate cycle and missed cycle for a monthly bill
-    for iso in ("2025-01-12", "2025-01-20", "2025-02-12", "2025-05-12", "2025-06-12"):
+    # Same-merchant duplicate cycle (2025-01) and missed cycle (2025-04) in utility expense (12 txs / 11 mos)
+    for iso in (
+        "2025-01-12",
+        "2025-01-20",
+        "2025-02-12",
+        "2025-03-12",
+        "2025-05-12",
+        "2025-06-12",
+        "2025-07-12",
+        "2025-08-12",
+        "2025-09-12",
+        "2025-10-12",
+        "2025-11-12",
+        "2025-12-12",
+    ):
         txs.append(
             CategorizedTransaction(
                 date=f"{iso[5:7]}/{iso[8:10]}",
                 iso_date=iso,
-                statement_id="20250624-8506",
-                description="Stream Service PPD ID: 40000001",
-                amount=15.0,
-                category="other",
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
+                description="City Utility PPD ID: 40000001",
+                amount=150.0,
+                category="utility expense",
             )
         )
+    # Multi-card credit card payments every month -> NOT flagged as duplicate cycles
+    for month in range(1, 13):
+        txs.append(
+            CategorizedTransaction(
+                date=f"{month:02d}/10",
+                iso_date=f"2025-{month:02d}-10",
+                statement_id=f"2025{month:02d}24-8506",
+                description="Card A Autopay",
+                amount=1000.0,
+                category="credit card payment",
+            )
+        )
+        txs.append(
+            CategorizedTransaction(
+                date=f"{month:02d}/20",
+                iso_date=f"2025-{month:02d}-20",
+                statement_id=f"2025{month:02d}24-8506",
+                description="Card B Autopay",
+                amount=500.0,
+                category="credit card payment",
+            )
+        )
+    # 3 payments in a year -> irregular (doesn't match 1, 2, >=4, or >=12)
+    for iso in ("2025-02-11", "2025-05-13", "2025-08-14"):
+        txs.append(
+            CategorizedTransaction(
+                date=f"{iso[5:7]}/{iso[8:10]}",
+                iso_date=iso,
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
+                description="Vehicle Renewal Service",
+                amount=150.0,
+                category="vehicle fee",
+            )
+        )
+    # 2 uneven summer property tax payments (44 days apart) -> biannual (2 / year across 2 months)
+    for iso in ("2025-05-27", "2025-07-10"):
+        txs.append(
+            CategorizedTransaction(
+                date=f"{iso[5:7]}/{iso[8:10]}",
+                iso_date=iso,
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
+                description="County Tax Collector",
+                amount=4000.0,
+                category="property tax expense",
+            )
+        )
+    # 2 annual occurrences across 2 years -> annual (1 / year)
+    for iso in ("2024-03-10", "2025-03-10"):
+        txs.append(
+            CategorizedTransaction(
+                date=f"{iso[5:7]}/{iso[8:10]}",
+                iso_date=iso,
+                statement_id=f"{iso[:4]}{iso[5:7]}24-8506",
+                description="Annual Domain Fee",
+                amount=120.0,
+                category="annual membership",
+            )
+        )
+    # 1 single-year occurrence -> annual (1 / year)
+    txs.append(
+        CategorizedTransaction(
+            date="09/15",
+            iso_date="2025-09-15",
+            statement_id="20250924-8506",
+            description="Yearly Subscription",
+            amount=99.0,
+            category="single annual fee",
+        )
+    )
 
-    series = {s.merchant_key: s for s in detect_recurring_series(txs)}
+    series = {s.category: s for s in detect_recurring_series(txs)}
 
-    assert series["home_mortgage"].cadence == "monthly"
-    assert series["home_mortgage"].pattern_type == "fixed_recurring"
+    assert series["mortgage expense"].cadence == "monthly"
+    dumped = series["mortgage expense"].model_dump()
+    assert "pattern_type" not in dumped
+    assert "merchant_key" not in dumped
 
-    assert series["hoa_payment"].cadence == "quarterly"
-    assert series["hoa_payment"].pattern_type == "fixed_recurring"
-    assert series["hoa_payment"].observed_months == [1, 4, 7, 10]
+    assert series["hoa expense"].cadence == "quarterly"
+    assert series["hoa expense"].occurrences == 4
+    assert series["hoa expense"].observed_months == [1, 4, 7, 10]
 
-    assert series["telecom_isp"].cadence == "monthly"
-    assert series["telecom_isp"].pattern_type == "step_change"
-    assert series["telecom_isp"].baseline_amount == 10.0
-    assert series["telecom_isp"].latest_amount == 44.54
-    assert series["telecom_isp"].pct_change == 345.4
+    assert series["communication expense"].cadence == "monthly"
+    assert series["communication expense"].baseline_amount == 10.0
+    assert series["communication expense"].latest_amount == 44.54
+    assert series["communication expense"].pct_change == 345.4
 
-    assert series["stream_service"].duplicate_cycles == ["2025-01"]
-    assert series["stream_service"].missed_cycles >= 1
+    assert series["utility expense"].cadence == "monthly"
+    assert series["utility expense"].duplicate_cycles == ["2025-01"]
+    assert series["utility expense"].missed_cycles == 1
+
+    assert series["credit card payment"].cadence == "monthly"
+    assert series["credit card payment"].duplicate_cycles == []
+    assert series["credit card payment"].latest_amount == 1500.0
+
+    assert series["vehicle fee"].cadence == "irregular"
+    assert series["property tax expense"].cadence == "biannual"
+    assert series["property tax expense"].observed_months == [5, 7]
+    assert series["annual membership"].cadence == "annual"
+    assert series["single annual fee"].cadence == "annual"
 
 
 def test_build_review_queue_flags_outliers_low_confidence_and_529_trap() -> None:
@@ -230,7 +343,8 @@ def test_build_review_queue_flags_outliers_low_confidence_and_529_trap() -> None
 
 def test_build_rolling_forecast_schedules_monthly_and_seasonal_bills() -> None:
     txs: list[CategorizedTransaction] = []
-    for month, amt in ((10, 10.0), (11, 45.0), (12, 45.0)):
+    for month in range(1, 13):
+        amt = 10.0 if month <= 9 else 45.0
         txs.append(
             CategorizedTransaction(
                 date=f"{month:02d}/15",
@@ -278,3 +392,71 @@ def test_build_rolling_forecast_schedules_monthly_and_seasonal_bills() -> None:
     # Jun has monthly telecom $45 + biannual property tax $7500.
     assert by_month["2026-06"]["fixed_committed"] == 7545.0
     assert len(forecast["actual_vs_baseline"]) > 0
+
+
+def test_compute_yearly_summary_groups_rollover_tx_into_statement_year() -> None:
+    txs = [
+        CategorizedTransaction(
+            date="12/30",
+            iso_date="2023-12-30",
+            statement_id="20240124-8506",
+            description="Dec Rollover Bill",
+            amount=100.0,
+            category="utility expense",
+        ),
+        CategorizedTransaction(
+            date="01/10",
+            iso_date="2024-01-10",
+            statement_id="20240124-8506",
+            description="Jan Bill",
+            amount=50.0,
+            category="utility expense",
+        ),
+    ]
+    summary = compute_yearly_summary(txs)
+    assert list(summary["years"].keys()) == ["2024"]
+    assert summary["years"]["2024"]["tx_count"] == 2
+    assert summary["years"]["2024"]["total"] == 150.0
+    assert summary["years"]["2024"]["monthly"]["01"] == 150.0
+
+
+def test_detect_recurring_series_forces_withdrawal_zelle_and_other_irregular() -> None:
+    txs: list[CategorizedTransaction] = []
+    for month in range(1, 13):
+        txs.append(
+            CategorizedTransaction(
+                date=f"{month:02d}/10",
+                iso_date=f"2025-{month:02d}-10",
+                statement_id=f"2025{month:02d}24-8506",
+                description="Withdrawal",
+                amount=300.0,
+                category="withdrawal",
+            )
+        )
+        txs.append(
+            CategorizedTransaction(
+                date=f"{month:02d}/15",
+                iso_date=f"2025-{month:02d}-15",
+                statement_id=f"2025{month:02d}24-8506",
+                description=f"Zelle Payment To Alex {100000 + month}",
+                amount=100.0 if month <= 4 else 250.0,
+                category="zelle payment",
+            )
+        )
+        txs.append(
+            CategorizedTransaction(
+                date=f"{month:02d}/20",
+                iso_date=f"2025-{month:02d}-20",
+                statement_id=f"2025{month:02d}24-8506",
+                description="Misc Store",
+                amount=50.0,
+                category="other",
+            )
+        )
+
+    series = {s.category: s for s in detect_recurring_series(txs)}
+    for cat in ("withdrawal", "zelle payment", "other"):
+        assert cat in series
+        assert series[cat].cadence == "irregular"
+        assert series[cat].duplicate_cycles == []
+        assert series[cat].missed_cycles == 0

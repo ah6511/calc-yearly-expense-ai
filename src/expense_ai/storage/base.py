@@ -47,3 +47,20 @@ class StorageBackend(Protocol):
     ) -> str:
         """Save aggregated withdrawals CSV (overall or partitioned by calendar year)."""
         ...
+
+    def list_json_keys(self, directory: str) -> list[str]:
+        """Return sorted keys/paths of direct-child `*.json` files under `directory`."""
+        ...
+
+    def read_text(self, key: str) -> str:
+        """Read UTF-8 text content of a stored object or file."""
+        ...
+
+    def save_artifact(
+        self,
+        key: str,
+        data: bytes | str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Persist a JSON or binary artifact (e.g., analytics reports or SQLite DB)."""
+        ...
