@@ -176,8 +176,11 @@ find build/lambda -name '__pycache__' -type d -exec rm -rf {} +
 
 #### 2. Upload `function.zip` to S3
 
+Upload using a content-hashed key so every changed build gets a distinct `CodeS3Key`. This prevents CloudFormation from updating environment variables while leaving stale Lambda code deployed:
+
 ```bash
-aws s3 cp function.zip s3://<YOUR_CODE_BUCKET>/releases/function.zip
+CODE_S3_KEY="releases/function-$(shasum -a 256 function.zip | cut -c1-12).zip"
+aws s3 cp function.zip "s3://<YOUR_CODE_BUCKET>/${CODE_S3_KEY}"
 ```
 
 #### 3. Store API keys in AWS Secrets Manager
@@ -204,7 +207,7 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides \
     CodeS3Bucket=<YOUR_CODE_BUCKET> \
-    CodeS3Key=releases/function.zip \
+    CodeS3Key="${CODE_S3_KEY}" \
     ApiKeysSecretId=expense-ai/api-keys \
     LlmProvider=gemini \
     GeminiModelId=gemini-4-neon \
@@ -214,6 +217,7 @@ aws cloudformation deploy \
 Useful optional parameters in `infra/aws/template.yaml`:
 
 - `ExistingBucketName`: reuse an existing S3 bucket instead of creating a new one (`ExpenseDataBucket`).
+- `CodeS3ObjectVersion`: S3 object version ID for `CodeS3Key` so CloudFormation redeploys Lambda code when overwriting the same key on a versioned bucket.
 - `LayerArn`: attach a Lambda Layer ARN if you package dependencies separately.
 - `LambdaArchitecture`: `arm64` (default) or `x86_64`.
 - `OpenAiReasoningEffort`, `ClaudeThinkingEffort`, `GeminiThinkingLevel`: per-provider reasoning/thinking controls.
@@ -246,13 +250,17 @@ aws lambda invoke \
   response.json && cat response.json
 ```
 
-> **Note on re-deploying code changes:** If you upload a new `function.zip` to the same S3 key, CloudFormation won't detect that the S3 object contents changed. Refresh the Lambda code directly with:
+> **Note on re-deploying code changes:** CloudFormation only updates Lambda code when `CodeS3Bucket`, `CodeS3Key`, or `CodeS3ObjectVersion` changes—overwriting a fixed key like `releases/function.zip` updates environment variables without redeploying the function code. If you prefer reusing a static key, either:
+> - Pass `CodeS3ObjectVersion=<VERSION_ID>` (when the code bucket has S3 versioning enabled) to `aws cloudformation deploy`, **or**
+> - Refresh the Lambda code directly after uploading:
 >
 > ```bash
 > aws lambda update-function-code \
 >   --function-name expense-ai-expense-ai \
 >   --s3-bucket <YOUR_CODE_BUCKET> \
 >   --s3-key releases/function.zip
+>
+> aws lambda wait function-updated --function-name expense-ai-expense-ai
 > ```
 
 ### GCP Cloud Run Functions
