@@ -70,22 +70,23 @@ def _extract_page_text_in_reading_order(
 
     items.sort(key=lambda item: (item[0], item[1]))
 
-    lines: list[str] = []
+    # Group fragments into visual lines by vertical proximity, then order each line
+    # left-to-right. Sorting by x *within* a line matters because fragments on the same
+    # visual line can have slightly different baselines (mixed fonts, bold amounts).
+    grouped_lines: list[list[tuple[float, str]]] = []
     current_y: float | None = None
-    current_line: list[str] = []
 
-    for y, _x, text in items:
+    for y, x, text in items:
         if current_y is None or abs(y - current_y) > line_tolerance:
-            if current_line:
-                lines.append(" ".join(current_line))
-            current_line = [text]
+            grouped_lines.append([(x, text)])
             current_y = y
         else:
-            current_line.append(text)
+            grouped_lines[-1].append((x, text))
 
-    if current_line:
-        lines.append(" ".join(current_line))
-
+    lines = [
+        " ".join(text for _x, text in sorted(fragments, key=lambda frag: frag[0]))
+        for fragments in grouped_lines
+    ]
     return "\n".join(lines)
 
 

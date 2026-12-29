@@ -185,7 +185,7 @@ variable "max_retries" {
 
 variable "max_tokens" {
   type        = number
-  default     = 4096
+  default     = 16384
   description = "Maximum output tokens per LLM completion."
 
   validation {

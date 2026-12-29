@@ -79,7 +79,7 @@ Parameters:
 
   MaxTokens:
     Type: Number
-    Default: 4096
+    Default: 16384
     MinValue: 256
     MaxValue: 65536
     Description: Maximum output tokens per LLM completion.
