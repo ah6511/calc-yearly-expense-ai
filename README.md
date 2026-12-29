@@ -228,7 +228,7 @@ Upload statement PDFs to `s3://<DataBucketName>/pdfs/` (from the stack's `DataBu
 aws lambda invoke \
   --function-name expense-ai-expense-ai \
   --cli-binary-format raw-in-base64-out \
-  --payload '{"mode": "pipeline"}' \
+  --payload '{"mode": "calculate"}' \
   response.json && cat response.json
 
 # Run analytics mode against S3 transactions/ and upload analytics/ artifacts + expenses.db
@@ -259,7 +259,7 @@ aws lambda invoke \
 
 The GCP Cloud Run Functions handlers live in [handlers/cloud_run_handler.py](handlers/cloud_run_handler.py) and are re-exported at the repository root in [main.py](main.py) (the default Python source file for Google Cloud Buildpacks):
 
-- **`cloud_run_handler` (HTTP trigger)**: Supports `mode="pipeline"` (default: full-year batch or single-file mode via `SINGLE_FILE_MODE` or `pdf`/`pdf_name`) and `mode="analytics"` (computes analytics JSONs and `expenses.db` in GCS, with optional `confidence_threshold` in `[0.0, 1.0]`). Accepts parameters via JSON body (takes precedence) or query string.
+- **`cloud_run_handler` (HTTP trigger)**: Supports `mode="calculate"` (default: full-year batch or single-file mode via `SINGLE_FILE_MODE` or `pdf`/`pdf_name`), `mode="analytics"` (computes analytics JSONs and `expenses.db` in GCS, with optional `confidence_threshold` in `[0.0, 1.0]`), and `mode="visual"` (returns `annual_broadsheet_<year>.html` as `text/html` by default, with optional `report="dashboard"` or `format="json"`). Accepts parameters via JSON body (takes precedence) or query string.
 - **`cloud_run_gcs_event_handler` (GCS CloudEvent trigger)**: Processes newly finalized `.pdf` objects under `gs://<GCS_BUCKET_NAME>/pdfs/` and ignores non-PDF or output objects (`transactions/`, `year_total/`) to prevent recursive trigger loops.
 
 `functions-framework` and `google-cloud-storage` are declared under the optional `gcp` extra (`[project.optional-dependencies].gcp`) so AWS Lambda `--no-dev` builds stay lean while GCP builds include only what GCP needs.
@@ -287,7 +287,7 @@ curl -X POST http://localhost:8080 -H "Content-Type: application/json" -d '{}'
 # Run a single statement PDF
 curl -X POST http://localhost:8080 \
   -H "Content-Type: application/json" \
-  -d '{"mode": "pipeline", "pdf": "20251125-statements-8506-.pdf"}'
+  -d '{"mode": "calculate", "pdf": "20251125-statements-8506-.pdf"}'
 
 # Run analytics mode (JSON body or query param)
 curl -X POST http://localhost:8080 \

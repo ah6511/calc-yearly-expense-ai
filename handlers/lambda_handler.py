@@ -32,11 +32,11 @@ def _parse_event_options(
 ) -> tuple[str, str | None, float, str | None, bool]:
     """Validate and extract `(mode, pdf_name, confidence_threshold, year, enable_ai_images)`."""
     if not isinstance(event, dict):
-        return "pipeline", None, 0.80, None, False
+        return "calculate", None, 0.80, None, False
 
     raw_mode = event.get("mode")
     if raw_mode is None:
-        mode = "pipeline"
+        mode = "calculate"
     elif isinstance(raw_mode, str) and raw_mode.strip().lower() in VALID_PIPELINE_MODES:
         mode = raw_mode.strip().lower()
     else:
@@ -88,11 +88,11 @@ def lambda_handler(
     event: dict[str, Any] | None = None,
     context: Any | None = None,
 ) -> dict[str, Any]:
-    """AWS Lambda handler supporting `pipeline`, `analytics`, and `visual` modes.
+    """AWS Lambda handler supporting `calculate`, `analytics`, and `visual` modes.
 
     Accepted event fields:
-    - `mode`: `"pipeline"` (default), `"analytics"`, or `"visual"`
-    - `pdf` / `pdf_name`: optional single-statement PDF override (pipeline mode only)
+    - `mode`: `"calculate"` (default), `"analytics"`, or `"visual"`
+    - `pdf` / `pdf_name`: optional single-statement PDF override (calculate mode only)
     - `confidence_threshold`: optional float in `[0.0, 1.0]` (analytics/visual modes, default `0.80`)
     - `year`: optional 4-digit year string (visual mode)
     - `enable_ai_images` / `ai_visuals`: optional bool (visual mode, default `False`)

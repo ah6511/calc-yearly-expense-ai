@@ -461,15 +461,15 @@ class ExpensePipeline:
         )
 
 
-PipelineMode = Literal["pipeline", "analytics", "visual"]
-VALID_PIPELINE_MODES: tuple[str, ...] = ("pipeline", "analytics", "visual")
+PipelineMode = Literal["calculate", "analytics", "visual"]
+VALID_PIPELINE_MODES: tuple[str, ...] = ("calculate", "analytics", "visual")
 _FOUR_DIGIT_YEAR_PATTERN = re.compile(r"^\d{4}$")
 
 
 def run_expense_pipeline(
     *,
     settings: Settings | None = None,
-    mode: PipelineMode | str = "pipeline",
+    mode: PipelineMode | str = "calculate",
     pdf_name: str | None = None,
     confidence_threshold: float = 0.80,
     year: str | None = None,
@@ -477,7 +477,7 @@ def run_expense_pipeline(
     include_html: bool = False,
     pipeline: ExpensePipeline | None = None,
 ) -> dict[str, Any]:
-    """Run ExpensePipeline in `pipeline`, `analytics`, or `visual` mode and return a summary dict."""
+    """Run ExpensePipeline in `calculate`, `analytics`, or `visual` mode and return a summary dict."""
     if not isinstance(mode, str):
         raise ValueError(
             f"Invalid mode {mode!r}. Expected one of: {', '.join(VALID_PIPELINE_MODES)}."
