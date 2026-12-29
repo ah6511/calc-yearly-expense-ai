@@ -212,6 +212,7 @@ aws cloudformation deploy \
 ```
 
 Useful optional parameters in `infra/aws/template.yaml`:
+
 - `ExistingBucketName`: reuse an existing S3 bucket instead of creating a new one (`ExpenseDataBucket`).
 - `LayerArn`: attach a Lambda Layer ARN if you package dependencies separately.
 - `LambdaArchitecture`: `arm64` (default) or `x86_64`.
@@ -294,16 +295,25 @@ curl -X POST http://localhost:8080 \
   -d '{"mode": "analytics", "confidence_threshold": 0.8}'
 curl "http://localhost:8080?mode=analytics"
 
-# Run visual mode (JSON body or query param)
+# Run visual mode (returns annual_broadsheet_<year>.html as text/html by default)
 curl -X POST http://localhost:8080 \
   -H "Content-Type: application/json" \
   -d '{"mode": "visual", "year": "2025", "enable_ai_images": false}'
 curl "http://localhost:8080?mode=visual&year=2025"
+
+# Return the interactive dashboard HTML or JSON summary instead
+curl -X POST http://localhost:8080 \
+  -H "Content-Type: application/json" \
+  -d '{"mode": "visual", "report": "dashboard"}'
+curl -X POST http://localhost:8080 \
+  -H "Content-Type: application/json" \
+  -d '{"mode": "visual", "format": "json"}'
 ```
 
 #### 3. Deploy to GCP with Terraform (`infra/gcp/`) and `scripts/deploy_gcp.sh`
 
 The [infra/gcp/](infra/gcp/) Terraform configuration mirrors [infra/aws/template.yaml](infra/aws/template.yaml) for GCP and provisions:
+
 - Required GCP APIs (optional via `manage_project_services`)
 - A private, versioned GCS data bucket (or reuses `existing_bucket_name`) and a source archive bucket
 - Dedicated least-privilege runtime (`roles/storage.objectUser` on the data bucket, `roles/secretmanager.secretAccessor` scoped to configured API key secrets, `roles/logging.logWriter`) and build service accounts
@@ -325,6 +335,7 @@ cp infra/gcp/terraform.tfvars.example infra/gcp/terraform.tfvars
 ```
 
 Other useful script flags:
+
 - `./scripts/deploy_gcp.sh --package-only`: build `build/gcp-function.zip` without running Terraform.
 - `./scripts/deploy_gcp.sh --auto-approve`: non-interactive apply for CI/CD.
 - `./scripts/deploy_gcp.sh --destroy`: tear down Terraform-managed GCP resources.
@@ -338,4 +349,3 @@ uv run ruff check .
 uv run mypy
 uv run pytest
 ```
-

@@ -115,8 +115,20 @@ def test_run_expense_pipeline_modes(tmp_path: Path) -> None:
     assert visual_summary["storage_backend"] == "local"
     assert visual_summary["focus_year"] == "2025"
     assert visual_summary["ai_backdrops_used"] == 0
+    assert "html" not in visual_summary
     assert Path(visual_summary["artifacts"]["dashboard"]).is_file()
     assert Path(visual_summary["artifacts"]["expense_wrapped"]).is_file()
+
+    visual_html_summary = run_expense_pipeline(
+        settings=settings,
+        mode="visual",
+        year="2025",
+        enable_ai_images=False,
+        include_html=True,
+        pipeline=pipeline,
+    )
+    assert "<!DOCTYPE html>" in visual_html_summary["html"]["broadsheet"]
+    assert "<!DOCTYPE html>" in visual_html_summary["html"]["dashboard"]
 
     with pytest.raises(ValueError, match="Invalid mode"):
         run_expense_pipeline(settings=settings, mode="unknown", pipeline=pipeline)
@@ -398,20 +410,33 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
         "enable_ai_images": False,
     }
 
-    visual_result = {"mode": "visual", "focus_year": "2025"}
+    visual_result = {
+        "mode": "visual",
+        "focus_year": "2025",
+        "html": {
+            "broadsheet": "<!DOCTYPE html><html><body>Broadsheet</body></html>",
+            "dashboard": "<!DOCTYPE html><html><body>Dashboard</body></html>",
+        },
+    }
     with patch(
         "expense_ai.pipeline.run_expense_pipeline", return_value=visual_result
     ) as mock_visual:
         resp_vq = client.get("/?mode=visual&year=2025&enable_ai_images=true")
         assert resp_vq.status_code == 200
-        assert resp_vq.get_json() == visual_result
+        assert "text/html" in resp_vq.content_type
+        assert "Broadsheet" in resp_vq.get_data(as_text=True)
 
         resp_vb = client.post(
             "/?mode=pipeline&enable_ai_images=false",
-            json={"mode": "visual", "year": 2024, "ai_visuals": True},
+            json={"mode": "visual", "year": 2024, "ai_visuals": True, "report": "dashboard"},
         )
         assert resp_vb.status_code == 200
-        assert resp_vb.get_json() == visual_result
+        assert "text/html" in resp_vb.content_type
+        assert "Dashboard" in resp_vb.get_data(as_text=True)
+
+        resp_vj = client.post("/", json={"mode": "visual", "format": "json"})
+        assert resp_vj.status_code == 200
+        assert resp_vj.get_json() == visual_result
 
     assert mock_visual.call_args_list[0].kwargs == {
         "mode": "visual",
@@ -419,6 +444,7 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
         "confidence_threshold": 0.80,
         "year": "2025",
         "enable_ai_images": True,
+        "include_html": True,
     }
     assert mock_visual.call_args_list[1].kwargs == {
         "mode": "visual",
@@ -426,6 +452,14 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
         "confidence_threshold": 0.80,
         "year": "2024",
         "enable_ai_images": True,
+        "include_html": True,
+    }
+    assert mock_visual.call_args_list[2].kwargs == {
+        "mode": "visual",
+        "pdf_name": None,
+        "confidence_threshold": 0.80,
+        "year": None,
+        "enable_ai_images": False,
     }
 
     # Validation errors
@@ -442,6 +476,10 @@ def test_cloud_run_http_function_via_functions_framework(source_path: str) -> No
     assert client.post("/", json={"mode": "visual", "year": True}).status_code == 400
     assert client.post("/", json={"mode": "visual", "enable_ai_images": "yes"}).status_code == 400
     assert client.get("/?mode=visual&enable_ai_images=maybe").status_code == 400
+    assert client.post("/", json={"mode": "visual", "format": "xml"}).status_code == 400
+    assert client.get("/?mode=visual&report=unknown").status_code == 400
+    assert client.post("/", json={"mode": "pipeline", "format": "html"}).status_code == 400
+    assert client.post("/", json={"mode": "analytics", "report": "dashboard"}).status_code == 400
     assert client.post("/", json={"mode": "analytics", "confidence_threshold": 1.2}).status_code == 400
     assert client.post("/", json={"mode": "analytics", "confidence_threshold": True}).status_code == 400
     assert client.get("/?mode=analytics&confidence_threshold=abc").status_code == 400
@@ -622,17 +660,43 @@ def test_cloud_run_handler_main_cli_event_parsing(
     )
     capsys.readouterr()
 
-    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
-        _, status = cloud_run_main(
-            ["--mode", "visual", "--year", "2025", "--ai-visuals"]
+    visual_html_result = {
+        "mode": "visual",
+        "html": {
+            "broadsheet": "<!DOCTYPE html><html>broadsheet</html>",
+            "dashboard": "<!DOCTYPE html><html>dashboard</html>",
+        },
+    }
+    with patch(
+        "expense_ai.pipeline.run_expense_pipeline", return_value=visual_html_result
+    ) as mock_run:
+        body, status = cloud_run_main(
+            ["--mode", "visual", "--year", "2025", "--ai-visuals", "--report", "dashboard"]
         )
     assert status == 200
+    assert body == "<!DOCTYPE html><html>dashboard</html>"
+    assert capsys.readouterr().out.strip() == "<!DOCTYPE html><html>dashboard</html>"
     mock_run.assert_called_once_with(
         mode="visual",
         pdf_name=None,
         confidence_threshold=0.80,
         year="2025",
         enable_ai_images=True,
+        include_html=True,
+    )
+
+    with patch("expense_ai.pipeline.run_expense_pipeline", return_value=sample_result) as mock_run:
+        body, status = cloud_run_main(
+            ["--mode", "visual", "--year", "2025", "--format", "json"]
+        )
+    assert status == 200
+    assert body == sample_result
+    mock_run.assert_called_once_with(
+        mode="visual",
+        pdf_name=None,
+        confidence_threshold=0.80,
+        year="2025",
+        enable_ai_images=False,
     )
     capsys.readouterr()
 

@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 _FOUR_DIGIT_YEAR_RE = re.compile(r"^\d{4}$")
+VALID_VISUAL_REPORTS: tuple[str, ...] = ("broadsheet", "dashboard")
+VALID_RESPONSE_FORMATS: tuple[str, ...] = ("html", "json")
 
 _functions_framework: Any
 try:
@@ -114,20 +116,28 @@ def _parse_bool_value(
     return None, f"'{source_label}' must be a boolean."
 
 
+def _parse_choice_value(
+    raw: Any,
+    source_label: str,
+    allowed: tuple[str, ...],
+) -> tuple[str | None, str | None]:
+    if not isinstance(raw, str) or raw.strip().lower() not in allowed:
+        return None, f"'{source_label}' must be one of: {', '.join(allowed)}."
+    return raw.strip().lower(), None
+
+
 def _extract_request_options(
     request: Any,
-) -> tuple[str, str | None, float, str | None, bool, tuple[dict[str, str], int] | None]:
-    """Parse `(mode, pdf_override, confidence_threshold, year, enable_ai_images)` from HTTP."""
+) -> tuple[str, str | None, float, str | None, bool, str, str, tuple[dict[str, str], int] | None]:
+    """Parse pipeline, analytics, and visual response options from an HTTP request."""
+    def _err(message: str, status: int = 400) -> tuple[
+        str, str | None, float, str | None, bool, str, str, tuple[dict[str, str], int]
+    ]:
+        return "pipeline", None, 0.80, None, False, "json", "broadsheet", ({"error": message}, status)
+
     method = getattr(request, "method", None)
     if isinstance(method, str) and method.upper() not in {"GET", "POST"}:
-        return (
-            "pipeline",
-            None,
-            0.80,
-            None,
-            False,
-            ({"error": f"Method '{method}' not allowed. Use GET or POST."}, 405),
-        )
+        return _err(f"Method '{method}' not allowed. Use GET or POST.", 405)
 
     args = getattr(request, "args", None)
     query_mode: str | None = None
@@ -135,28 +145,17 @@ def _extract_request_options(
     query_threshold: float | None = None
     query_year: str | None = None
     query_ai_images: bool | None = None
+    query_format: str | None = None
+    query_report: str | None = None
 
     if args is not None:
         if "mode" in args:
-            raw_qmode = args.get("mode")
-            if not isinstance(raw_qmode, str) or raw_qmode.strip().lower() not in VALID_PIPELINE_MODES:
-                return (
-                    "pipeline",
-                    None,
-                    0.80,
-                    None,
-                    False,
-                    (
-                        {
-                            "error": (
-                                "'mode' query parameter must be one of: "
-                                f"{', '.join(VALID_PIPELINE_MODES)}."
-                            )
-                        },
-                        400,
-                    ),
-                )
-            query_mode = raw_qmode.strip().lower()
+            parsed_qmode, qmode_err = _parse_choice_value(
+                args.get("mode"), "mode query parameter", VALID_PIPELINE_MODES
+            )
+            if qmode_err is not None:
+                return _err(qmode_err)
+            query_mode = parsed_qmode
 
         raw_qpdf: Any = None
         if "pdf" in args:
@@ -165,14 +164,7 @@ def _extract_request_options(
             raw_qpdf = args.get("pdf_name")
         if raw_qpdf is not None:
             if not isinstance(raw_qpdf, str) or not raw_qpdf.strip():
-                return (
-                    "pipeline",
-                    None,
-                    0.80,
-                    None,
-                    False,
-                    ({"error": "'pdf' query parameter must be a non-empty string."}, 400),
-                )
+                return _err("'pdf' query parameter must be a non-empty string.")
             query_pdf = raw_qpdf.strip()
 
         if "confidence_threshold" in args:
@@ -180,13 +172,13 @@ def _extract_request_options(
                 args.get("confidence_threshold"), "confidence_threshold"
             )
             if qth_err is not None:
-                return "pipeline", None, 0.80, None, False, ({"error": qth_err}, 400)
+                return _err(qth_err)
             query_threshold = parsed_qth
 
         if "year" in args:
             parsed_qyr, qyr_err = _parse_year_value(args.get("year"), "year")
             if qyr_err is not None:
-                return "pipeline", None, 0.80, None, False, ({"error": qyr_err}, 400)
+                return _err(qyr_err)
             query_year = parsed_qyr
 
         if "enable_ai_images" in args or "ai_visuals" in args:
@@ -199,14 +191,32 @@ def _extract_request_options(
                 raw_qai, "enable_ai_images", allow_string=True
             )
             if qai_err is not None:
-                return "pipeline", None, 0.80, None, False, ({"error": qai_err}, 400)
+                return _err(qai_err)
             query_ai_images = parsed_qai
+
+        if "format" in args:
+            parsed_qfmt, qfmt_err = _parse_choice_value(
+                args.get("format"), "format query parameter", VALID_RESPONSE_FORMATS
+            )
+            if qfmt_err is not None:
+                return _err(qfmt_err)
+            query_format = parsed_qfmt
+
+        if "report" in args:
+            parsed_qrep, qrep_err = _parse_choice_value(
+                args.get("report"), "report query parameter", VALID_VISUAL_REPORTS
+            )
+            if qrep_err is not None:
+                return _err(qrep_err)
+            query_report = parsed_qrep
 
     body_mode: str | None = None
     body_pdf: str | None = None
     body_threshold: float | None = None
     body_year: str | None = None
     body_ai_images: bool | None = None
+    body_format: str | None = None
+    body_report: str | None = None
 
     get_data = getattr(request, "get_data", None)
     raw_body = get_data(as_text=True) if callable(get_data) else ""
@@ -214,48 +224,21 @@ def _extract_request_options(
         get_json = getattr(request, "get_json", None)
         body = get_json(silent=True) if callable(get_json) else None
         if not isinstance(body, dict):
-            return (
-                "pipeline",
-                None,
-                0.80,
-                None,
-                False,
-                ({"error": "Request body must be a valid JSON object."}, 400),
-            )
+            return _err("Request body must be a valid JSON object.")
 
         if "mode" in body and body["mode"] is not None:
-            raw_bmode = body["mode"]
-            if not isinstance(raw_bmode, str) or raw_bmode.strip().lower() not in VALID_PIPELINE_MODES:
-                return (
-                    "pipeline",
-                    None,
-                    0.80,
-                    None,
-                    False,
-                    (
-                        {
-                            "error": (
-                                "'mode' must be one of: "
-                                f"{', '.join(VALID_PIPELINE_MODES)}."
-                            )
-                        },
-                        400,
-                    ),
-                )
-            body_mode = raw_bmode.strip().lower()
+            parsed_bmode, bmode_err = _parse_choice_value(
+                body["mode"], "mode", VALID_PIPELINE_MODES
+            )
+            if bmode_err is not None:
+                return _err(bmode_err)
+            body_mode = parsed_bmode
 
         if "pdf" in body or "pdf_name" in body:
             raw_bpdf = body.get("pdf") if "pdf" in body else body.get("pdf_name")
             if raw_bpdf is not None:
                 if not isinstance(raw_bpdf, str) or not raw_bpdf.strip():
-                    return (
-                        "pipeline",
-                        None,
-                        0.80,
-                        None,
-                        False,
-                        ({"error": "'pdf' must be a non-empty string."}, 400),
-                    )
+                    return _err("'pdf' must be a non-empty string.")
                 body_pdf = raw_bpdf.strip()
 
         if "confidence_threshold" in body and body["confidence_threshold"] is not None:
@@ -263,13 +246,13 @@ def _extract_request_options(
                 body["confidence_threshold"], "confidence_threshold"
             )
             if bth_err is not None:
-                return "pipeline", None, 0.80, None, False, ({"error": bth_err}, 400)
+                return _err(bth_err)
             body_threshold = parsed_bth
 
         if "year" in body and body["year"] is not None:
             parsed_byr, byr_err = _parse_year_value(body["year"], "year")
             if byr_err is not None:
-                return "pipeline", None, 0.80, None, False, ({"error": byr_err}, 400)
+                return _err(byr_err)
             body_year = parsed_byr
 
         if "enable_ai_images" in body or "ai_visuals" in body:
@@ -283,8 +266,24 @@ def _extract_request_options(
                     raw_bai, "enable_ai_images", allow_string=False
                 )
                 if bai_err is not None:
-                    return "pipeline", None, 0.80, None, False, ({"error": bai_err}, 400)
+                    return _err(bai_err)
                 body_ai_images = parsed_bai
+
+        if "format" in body and body["format"] is not None:
+            parsed_bfmt, bfmt_err = _parse_choice_value(
+                body["format"], "format", VALID_RESPONSE_FORMATS
+            )
+            if bfmt_err is not None:
+                return _err(bfmt_err)
+            body_format = parsed_bfmt
+
+        if "report" in body and body["report"] is not None:
+            parsed_brep, brep_err = _parse_choice_value(
+                body["report"], "report", VALID_VISUAL_REPORTS
+            )
+            if brep_err is not None:
+                return _err(brep_err)
+            body_report = parsed_brep
 
     resolved_mode = body_mode or query_mode or "pipeline"
     resolved_pdf = body_pdf or query_pdf
@@ -299,6 +298,10 @@ def _extract_request_options(
         if body_ai_images is not None
         else (query_ai_images if query_ai_images is not None else False)
     )
+    explicit_format = body_format or query_format
+    explicit_report = body_report or query_report
+    resolved_format = explicit_format or ("html" if resolved_mode == "visual" else "json")
+    resolved_report = explicit_report or "broadsheet"
 
     if resolved_mode in {"analytics", "visual"} and resolved_pdf is not None:
         return (
@@ -307,14 +310,33 @@ def _extract_request_options(
             resolved_threshold,
             resolved_year,
             resolved_ai_images,
+            resolved_format,
+            resolved_report,
             ({"error": f"'pdf' cannot be used when mode is '{resolved_mode}'."}, 400),
         )
 
-    return resolved_mode, resolved_pdf, resolved_threshold, resolved_year, resolved_ai_images, None
+    if resolved_mode != "visual":
+        if explicit_format == "html":
+            return _err("'format=html' can only be used when mode is 'visual'.")
+        if explicit_report is not None:
+            return _err("'report' can only be used when mode is 'visual'.")
+
+    return (
+        resolved_mode,
+        resolved_pdf,
+        resolved_threshold,
+        resolved_year,
+        resolved_ai_images,
+        resolved_format,
+        resolved_report,
+        None,
+    )
 
 
 @_http_decorator
-def cloud_run_handler(request: Any | None = None) -> tuple[dict[str, Any], int]:
+def cloud_run_handler(
+    request: Any | None = None,
+) -> tuple[dict[str, Any], int] | tuple[str, int, dict[str, str]]:
     """GCP Cloud Run HTTP function supporting `pipeline`, `analytics`, and `visual` modes.
 
     Accepts GET or POST requests with optional parameters via JSON body (takes precedence)
@@ -324,19 +346,44 @@ def cloud_run_handler(request: Any | None = None) -> tuple[dict[str, Any], int]:
     - `confidence_threshold`: optional float in `[0.0, 1.0]` (analytics/visual modes, default `0.80`)
     - `year`: optional 4-digit year string (visual mode)
     - `enable_ai_images` / `ai_visuals`: optional bool (visual mode, default `False`)
+    - `format`: `"html"` (default for visual mode) or `"json"` (default for pipeline/analytics)
+    - `report`: `"broadsheet"` (default) or `"dashboard"` (visual mode only)
     """
     mode = "pipeline"
     pdf_override: str | None = None
     confidence_threshold = 0.80
     year: str | None = None
     enable_ai_images = False
+    response_format = "json"
+    report = "broadsheet"
 
     if request is not None:
-        mode, pdf_override, confidence_threshold, year, enable_ai_images, error_response = (
-            _extract_request_options(request)
-        )
+        (
+            mode,
+            pdf_override,
+            confidence_threshold,
+            year,
+            enable_ai_images,
+            response_format,
+            report,
+            error_response,
+        ) = _extract_request_options(request)
         if error_response is not None:
             return error_response
+
+    if mode == "visual" and response_format == "html":
+        result = expense_pipeline.run_expense_pipeline(
+            mode=mode,
+            pdf_name=pdf_override,
+            confidence_threshold=confidence_threshold,
+            year=year,
+            enable_ai_images=enable_ai_images,
+            include_html=True,
+        )
+        html_map = result.get("html")
+        if not isinstance(html_map, dict) or not isinstance(html_map.get(report), str):
+            return {"error": f"HTML report '{report}' was not generated."}, 500
+        return html_map[report], 200, {"Content-Type": "text/html; charset=utf-8"}
 
     result = expense_pipeline.run_expense_pipeline(
         mode=mode,
@@ -450,11 +497,24 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Set payload['enable_ai_images'] = True (visual mode).",
     )
+    parser.add_argument(
+        "--format",
+        dest="response_format",
+        choices=VALID_RESPONSE_FORMATS,
+        default=None,
+        help="Override payload['format'] ('html' default for visual mode, 'json' otherwise).",
+    )
+    parser.add_argument(
+        "--report",
+        choices=VALID_VISUAL_REPORTS,
+        default=None,
+        help="Override payload['report'] ('broadsheet' or 'dashboard'; visual mode only).",
+    )
     return parser
 
 
-def main(argv: list[str] | None = None) -> tuple[dict[str, Any], int]:
-    """Parse CLI arguments into a simulated HTTP request, invoke `cloud_run_handler`, and print JSON."""
+def main(argv: list[str] | None = None) -> tuple[dict[str, Any] | str, int]:
+    """Parse CLI arguments into a simulated HTTP request, invoke `cloud_run_handler`, and print output."""
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
 
@@ -493,6 +553,10 @@ def main(argv: list[str] | None = None) -> tuple[dict[str, Any], int]:
         payload["year"] = args.year
     if args.ai_visuals:
         payload["enable_ai_images"] = True
+    if args.response_format is not None:
+        payload["format"] = args.response_format
+    if args.report is not None:
+        payload["report"] = args.report
 
     if args.method == "GET":
         request = _LocalHTTPRequest(
@@ -507,9 +571,14 @@ def main(argv: list[str] | None = None) -> tuple[dict[str, Any], int]:
             raw_body=json.dumps(payload) if payload else "",
         )
 
-    result, status = cloud_run_handler(request)
-    print(json.dumps(result, indent=2))
-    return result, status
+    response = cloud_run_handler(request)
+    body: dict[str, Any] | str = response[0]
+    status: int = response[1]
+    if isinstance(body, str):
+        print(body)
+    else:
+        print(json.dumps(body, indent=2))
+    return body, status
 
 
 if __name__ == "__main__":

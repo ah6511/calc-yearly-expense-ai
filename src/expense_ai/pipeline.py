@@ -448,6 +448,7 @@ class ExpensePipeline:
         year: str | None = None,
         enable_ai_images: bool = False,
         confidence_threshold: float = 0.80,
+        include_html: bool = False,
     ) -> dict[str, Any]:
         """Generate SVG charts, Wrapped/Persona cards, broadsheet, and HTML dashboard."""
         return run_storage_visuals(
@@ -456,6 +457,7 @@ class ExpensePipeline:
             year=year,
             enable_ai_images=enable_ai_images,
             confidence_threshold=confidence_threshold,
+            include_html=include_html,
         )
 
 
@@ -472,6 +474,7 @@ def run_expense_pipeline(
     confidence_threshold: float = 0.80,
     year: str | None = None,
     enable_ai_images: bool = False,
+    include_html: bool = False,
     pipeline: ExpensePipeline | None = None,
 ) -> dict[str, Any]:
     """Run ExpensePipeline in `pipeline`, `analytics`, or `visual` mode and return a summary dict."""
@@ -518,6 +521,7 @@ def run_expense_pipeline(
             year=normalized_year,
             enable_ai_images=enable_ai_images,
             confidence_threshold=threshold,
+            include_html=include_html,
         )
 
     target_pdf = pdf_name or (cfg.single_file_mode_pdf_name if cfg.single_file_mode else None)

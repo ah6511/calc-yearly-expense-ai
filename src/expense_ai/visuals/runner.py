@@ -40,6 +40,7 @@ def run_storage_visuals(
     year: str | None = None,
     enable_ai_images: bool = False,
     confidence_threshold: float = 0.80,
+    include_html: bool = False,
     image_generator: ImageGeneratorFn | None = None,
 ) -> dict[str, Any]:
     """Generate all visual reports and interactive dashboard artifacts on any StorageBackend."""
@@ -157,7 +158,7 @@ def run_storage_visuals(
         ),
     }
 
-    return {
+    result: dict[str, Any] = {
         "mode": "visual",
         "storage_backend": settings.storage_backend,
         "reports_dir": reports_location,
@@ -166,6 +167,12 @@ def run_storage_visuals(
         "ai_backdrops_used": ai_backdrops_used,
         "artifacts": artifacts,
     }
+    if include_html:
+        result["html"] = {
+            "broadsheet": broadsheet_html,
+            "dashboard": dashboard_html,
+        }
+    return result
 
 
 def run_local_visuals(
@@ -174,6 +181,7 @@ def run_local_visuals(
     year: str | None = None,
     enable_ai_images: bool = False,
     confidence_threshold: float = 0.80,
+    include_html: bool = False,
     image_generator: ImageGeneratorFn | None = None,
 ) -> dict[str, Any]:
     """Generate all visual reports and interactive dashboard artifacts locally."""
@@ -183,5 +191,6 @@ def run_local_visuals(
         year=year,
         enable_ai_images=enable_ai_images,
         confidence_threshold=confidence_threshold,
+        include_html=include_html,
         image_generator=image_generator,
     )
