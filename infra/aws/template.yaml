@@ -17,7 +17,16 @@ Parameters:
     Type: String
     Default: releases/function.zip
     MinLength: 1
-    Description: S3 object key for the Lambda deployment package.
+    Description: >-
+      S3 object key for the Lambda deployment package. Use a unique/content-hashed
+      key (or set CodeS3ObjectVersion) so CloudFormation updates Lambda code on redeploy.
+
+  CodeS3ObjectVersion:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional S3 object version ID for CodeS3Key (for versioned buckets so
+      CloudFormation redeploys Lambda code when overwriting the same key).
 
   LayerArn:
     Type: String
@@ -183,6 +192,7 @@ Parameters:
 Conditions:
   CreateDataBucket: !Equals [!Ref ExistingBucketName, '']
   HasLayer: !Not [!Equals [!Ref LayerArn, '']]
+  HasCodeS3ObjectVersion: !Not [!Equals [!Ref CodeS3ObjectVersion, '']]
 
 Resources:
   ExpenseDataBucket:
@@ -392,6 +402,10 @@ Resources:
       Code:
         S3Bucket: !Ref CodeS3Bucket
         S3Key: !Ref CodeS3Key
+        S3ObjectVersion: !If
+          - HasCodeS3ObjectVersion
+          - !Ref CodeS3ObjectVersion
+          - !Ref AWS::NoValue
       Layers: !If
         - HasLayer
         - - !Ref LayerArn
