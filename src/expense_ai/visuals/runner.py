@@ -159,7 +159,7 @@ def run_storage_visuals(
     }
 
     result: dict[str, Any] = {
-        "mode": "visual",
+        "mode": "visualize",
         "storage_backend": settings.storage_backend,
         "reports_dir": reports_location,
         "focus_year": persona.year,

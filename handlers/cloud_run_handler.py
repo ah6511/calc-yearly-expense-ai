@@ -300,10 +300,10 @@ def _extract_request_options(
     )
     explicit_format = body_format or query_format
     explicit_report = body_report or query_report
-    resolved_format = explicit_format or ("html" if resolved_mode == "visual" else "json")
+    resolved_format = explicit_format or ("html" if resolved_mode == "visualize" else "json")
     resolved_report = explicit_report or "broadsheet"
 
-    if resolved_mode in {"analytics", "visual"} and resolved_pdf is not None:
+    if resolved_mode in {"analyze", "visualize"} and resolved_pdf is not None:
         return (
             resolved_mode,
             resolved_pdf,
@@ -315,11 +315,11 @@ def _extract_request_options(
             ({"error": f"'pdf' cannot be used when mode is '{resolved_mode}'."}, 400),
         )
 
-    if resolved_mode != "visual":
+    if resolved_mode != "visualize":
         if explicit_format == "html":
-            return _err("'format=html' can only be used when mode is 'visual'.")
+            return _err("'format=html' can only be used when mode is 'visualize'.")
         if explicit_report is not None:
-            return _err("'report' can only be used when mode is 'visual'.")
+            return _err("'report' can only be used when mode is 'visualize'.")
 
     return (
         resolved_mode,
@@ -337,17 +337,17 @@ def _extract_request_options(
 def cloud_run_handler(
     request: Any | None = None,
 ) -> tuple[dict[str, Any], int] | tuple[str, int, dict[str, str]]:
-    """GCP Cloud Run HTTP function supporting `calculate`, `analytics`, and `visual` modes.
+    """GCP Cloud Run HTTP function supporting `calculate`, `analyze`, and `visualize` modes.
 
     Accepts GET or POST requests with optional parameters via JSON body (takes precedence)
     or query string:
-    - `mode`: `"calculate"` (default), `"analytics"`, or `"visual"`
+    - `mode`: `"calculate"` (default), `"analyze"`, or `"visualize"`
     - `pdf` / `pdf_name`: optional single-statement PDF override (calculate mode only)
-    - `confidence_threshold`: optional float in `[0.0, 1.0]` (analytics/visual modes, default `0.80`)
-    - `year`: optional 4-digit year string (visual mode)
-    - `enable_ai_images` / `ai_visuals`: optional bool (visual mode, default `False`)
-    - `format`: `"html"` (default for visual mode) or `"json"` (default for calculate/analytics)
-    - `report`: `"broadsheet"` (default) or `"dashboard"` (visual mode only)
+    - `confidence_threshold`: optional float in `[0.0, 1.0]` (analyze/visualize modes, default `0.80`)
+    - `year`: optional 4-digit year string (visualize mode)
+    - `enable_ai_images` / `ai_visuals`: optional bool (visualize mode, default `False`)
+    - `format`: `"html"` (default for visualize mode) or `"json"` (default for calculate/analyze)
+    - `report`: `"broadsheet"` (default) or `"dashboard"` (visualize mode only)
     """
     mode = "calculate"
     pdf_override: str | None = None
@@ -371,7 +371,7 @@ def cloud_run_handler(
         if error_response is not None:
             return error_response
 
-    if mode == "visual" and response_format == "html":
+    if mode == "visualize" and response_format == "html":
         result = expense_pipeline.run_expense_pipeline(
             mode=mode,
             pdf_name=pdf_override,
@@ -448,14 +448,14 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         "event_json",
         nargs="?",
         default=None,
-        help='Optional JSON object string for the request payload (e.g. \'{"mode": "analytics"}\').',
+        help='Optional JSON object string for the request payload (e.g. \'{"mode": "analyze"}\').',
     )
     parser.add_argument(
         "--event",
         "--body",
         dest="event",
         default=None,
-        help='JSON object string for the request payload (e.g. \'{"mode": "analytics"}\').',
+        help='JSON object string for the request payload (e.g. \'{"mode": "analyze"}\').',
     )
     parser.add_argument(
         "--event-file",
@@ -490,25 +490,25 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--year",
         default=None,
-        help="Override payload['year'] (visual mode).",
+        help="Override payload['year'] (visualize mode).",
     )
     parser.add_argument(
         "--ai-visuals",
         action="store_true",
-        help="Set payload['enable_ai_images'] = True (visual mode).",
+        help="Set payload['enable_ai_images'] = True (visualize mode).",
     )
     parser.add_argument(
         "--format",
         dest="response_format",
         choices=VALID_RESPONSE_FORMATS,
         default=None,
-        help="Override payload['format'] ('html' default for visual mode, 'json' otherwise).",
+        help="Override payload['format'] ('html' default for visualize mode, 'json' otherwise).",
     )
     parser.add_argument(
         "--report",
         choices=VALID_VISUAL_REPORTS,
         default=None,
-        help="Override payload['report'] ('broadsheet' or 'dashboard'; visual mode only).",
+        help="Override payload['report'] ('broadsheet' or 'dashboard'; visualize mode only).",
     )
     return parser
 

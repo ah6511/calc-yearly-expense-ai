@@ -103,7 +103,7 @@ def run_storage_analytics(
         analytics_location = analytics_prefix
 
     return {
-        "mode": "analytics",
+        "mode": "analyze",
         "storage_backend": settings.storage_backend,
         "analytics_dir": analytics_location,
         "statements_loaded": len(by_statement),
