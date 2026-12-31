@@ -297,7 +297,7 @@ def test_s3_run_storage_analytics_end_to_end(tmp_path: Path) -> None:
         ),
     ):
         report = run_storage_analytics(storage, storage.settings)
-    assert report["mode"] == "analytics"
+    assert report["mode"] == "analyze"
     assert report["storage_backend"] == "s3"
     assert report["total_transactions"] == 1
     for key in (
@@ -341,7 +341,7 @@ def test_s3_run_storage_visuals_end_to_end(tmp_path: Path) -> None:
     )
 
     report = run_storage_visuals(storage, storage.settings, year="2025")
-    assert report["mode"] == "visual"
+    assert report["mode"] == "visualize"
     assert report["storage_backend"] == "s3"
     assert report["focus_year"] == "2025"
     for key, expected_ct in (

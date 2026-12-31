@@ -78,7 +78,7 @@ def _parse_event_options(
                 raise ValueError("'enable_ai_images' must be a boolean.")
             enable_ai_images = raw_ai
 
-    if mode in {"analytics", "visual"} and pdf_override is not None:
+    if mode in {"analyze", "visualize"} and pdf_override is not None:
         raise ValueError(f"'pdf' cannot be used when mode is '{mode}'.")
 
     return mode, pdf_override, confidence_threshold, year, enable_ai_images
@@ -88,14 +88,14 @@ def lambda_handler(
     event: dict[str, Any] | None = None,
     context: Any | None = None,
 ) -> dict[str, Any]:
-    """AWS Lambda handler supporting `calculate`, `analytics`, and `visual` modes.
+    """AWS Lambda handler supporting `calculate`, `analyze`, and `visualize` modes.
 
     Accepted event fields:
-    - `mode`: `"calculate"` (default), `"analytics"`, or `"visual"`
+    - `mode`: `"calculate"` (default), `"analyze"`, or `"visualize"`
     - `pdf` / `pdf_name`: optional single-statement PDF override (calculate mode only)
-    - `confidence_threshold`: optional float in `[0.0, 1.0]` (analytics/visual modes, default `0.80`)
-    - `year`: optional 4-digit year string (visual mode)
-    - `enable_ai_images` / `ai_visuals`: optional bool (visual mode, default `False`)
+    - `confidence_threshold`: optional float in `[0.0, 1.0]` (analyze/visualize modes, default `0.80`)
+    - `year`: optional 4-digit year string (visualize mode)
+    - `enable_ai_images` / `ai_visuals`: optional bool (visualize mode, default `False`)
     """
     mode, pdf_override, confidence_threshold, year, enable_ai_images = _parse_event_options(event)
     return run_expense_pipeline(
@@ -116,12 +116,12 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         "event_json",
         nargs="?",
         default=None,
-        help='Optional JSON object string for the Lambda event (e.g. \'{"mode": "analytics"}\').',
+        help='Optional JSON object string for the Lambda event (e.g. \'{"mode": "analyze"}\').',
     )
     parser.add_argument(
         "--event",
         default=None,
-        help='JSON object string for the Lambda event (e.g. \'{"mode": "analytics"}\').',
+        help='JSON object string for the Lambda event (e.g. \'{"mode": "analyze"}\').',
     )
     parser.add_argument(
         "--event-file",
@@ -148,12 +148,12 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--year",
         default=None,
-        help="Override event['year'] (visual mode).",
+        help="Override event['year'] (visualize mode).",
     )
     parser.add_argument(
         "--ai-visuals",
         action="store_true",
-        help="Set event['enable_ai_images'] = True (visual mode).",
+        help="Set event['enable_ai_images'] = True (visualize mode).",
     )
     return parser
 

@@ -542,7 +542,7 @@ def test_gcs_run_storage_analytics_end_to_end(
         ),
     ):
         report = run_storage_analytics(storage, settings)
-    assert report["mode"] == "analytics"
+    assert report["mode"] == "analyze"
     assert report["storage_backend"] == "gcs"
     assert report["total_transactions"] == 1
     assert report["audit_records_loaded"] == 1
@@ -585,7 +585,7 @@ def test_gcs_run_storage_visuals_end_to_end(
         settings=settings, gcs_client=fake_client, tmp_dir=tmp_path / "gcs_tmp"
     )
     report = run_storage_visuals(storage, settings, year="2025")
-    assert report["mode"] == "visual"
+    assert report["mode"] == "visualize"
     assert report["storage_backend"] == "gcs"
     assert report["focus_year"] == "2025"
     for key, expected_ct in (
